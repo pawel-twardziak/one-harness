@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { decodeOutput, spawnShell, killTree } from "../../src/core/process.js";
+import { decodeOutput, spawnShell, killTree, killTreeHelpers } from "../../src/core/process.js";
 
 describe("decodeOutput", () => {
   it("replaces invalid bytes", () => {
@@ -140,5 +140,24 @@ describe("killTree from a non-msys root", () => {
     await closed;
     for (let i = 0; i < 20 && (await sleeps()) > 0; i++) await new Promise((r) => setTimeout(r, 250));
     expect(await sleeps()).toBe(0);
+  }, 30_000);
+});
+
+describe("killTree when a helper never returns (Finding 7)", () => {
+  it("gives up on the helper after the timeout and still kills the root with taskkill /T", async () => {
+    const saved = { ...killTreeHelpers };
+    killTreeHelpers.powershell = { file: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] };
+    killTreeHelpers.timeoutMs = 800;
+    try {
+      const node = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+      await new Promise((r) => setTimeout(r, 300));
+      const closed = new Promise((r) => node.on("exit", r));
+      const t0 = Date.now();
+      await killTree(node.pid!);
+      await closed;
+      expect(Date.now() - t0).toBeLessThan(10_000);
+    } finally {
+      Object.assign(killTreeHelpers, saved);
+    }
   }, 30_000);
 });

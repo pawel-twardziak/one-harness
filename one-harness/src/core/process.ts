@@ -45,22 +45,35 @@ export function spawnShell(
   });
 }
 
+/** The helper programs killTree runs (replaceable in tests). */
+export const killTreeHelpers: { powershell: { file: string; args: string[] }; ps: { file: string; args: string[] }; timeoutMs: number } = {
+  powershell: {
+    file: "powershell.exe",
+    args: ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }"],
+  },
+  ps: { file: PS, args: [] },
+  timeoutMs: 15_000,
+};
+
+/**
+ * Runs a helper and returns its stdout. A helper still running after killTreeHelpers.timeoutMs (a hung PowerShell or
+ * ps) is killed and the output so far is returned, so killTree never waits forever and falls back to what it has.
+ */
 function run(file: string, args: string[]): Promise<string> {
   return new Promise((resolve) => {
     const c = spawn(file, args, { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     const out: Buffer[] = [];
+    const done = () => { clearTimeout(timer); resolve(decodeOutput(Buffer.concat(out))); };
+    const timer = setTimeout(() => { c.removeAllListeners("close"); try { c.kill(); } catch { /* gone */ } done(); }, killTreeHelpers.timeoutMs);
     c.stdout!.on("data", (d) => out.push(d));
-    c.on("close", () => resolve(decodeOutput(Buffer.concat(out))));
-    c.on("error", () => resolve(""));
+    c.on("close", done);
+    c.on("error", done);
   });
 }
 
 /** Windows PIDs of the process and all its Windows-side descendants (parent links from Win32_Process). */
 async function windowsSubtree(pid: number): Promise<number[]> {
-  const out = await run("powershell.exe", [
-    "-NoProfile", "-NonInteractive", "-Command",
-    "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
-  ]);
+  const out = await run(killTreeHelpers.powershell.file, killTreeHelpers.powershell.args);
   const children = new Map<number, number[]>();
   for (const l of out.split("\n")) {
     const m = /^(\d+) (\d+)/.exec(l.trim());
@@ -77,7 +90,7 @@ async function windowsSubtree(pid: number): Promise<number[]> {
  * their parent in the Windows process tree.
  */
 async function msysDescendants(winPids: number[]): Promise<number[]> {
-  const out = await run(PS, []);
+  const out = await run(killTreeHelpers.ps.file, killTreeHelpers.ps.args);
   const rows = out.split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 4 && /^\d+$/.test(c[0]));
   const seen = new Set<string>(rows.filter((c) => winPids.includes(Number(c[3]))).map((c) => c[0]));
   const wins: number[] = [];
@@ -93,7 +106,9 @@ async function msysDescendants(winPids: number[]): Promise<number[]> {
 /**
  * Kills the process and everything below it. On Windows the Windows subtree is collected first (the root may be a
  * non-msys program such as node whose msys children, e.g. bash and its sleep, taskkill /T cannot see), then the msys
- * descendants of every process in it, and all of them are killed.
+ * descendants of every process in it, and all of them are killed. If PowerShell or ps does not answer within
+ * killTreeHelpers.timeoutMs, the list falls back to what was collected, which always holds the root, so at least
+ * `taskkill /T /F /PID <root>` runs.
  */
 export async function killTree(pid: number): Promise<void> {
   if (process.platform === "win32") {
