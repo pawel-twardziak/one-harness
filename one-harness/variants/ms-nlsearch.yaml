@@ -4,4 +4,7 @@ deviations:
   - "The find_code_context subagent runs as a child Pi process with the same model and thinking level as the main agent (the original used its own OpenAI Agents SDK loop); its prompt has /testbed replaced with the task's workspace path."
   - "The subagent's tools are bash and the recording tools (record-context), ported from context_subagent_tools.py; the original ran them in a Docker container."
   - "Subagent tokens and cost count toward the run total and are also reported separately."
+  - "The subagent has no task_done tool: it ends when it replies without a tool call, and that reply is its final_output (the original ended its loop on a task_done call)."
+  - "The subagent's bash is Pi's built-in bash tool (original: a custom Docker exec tool with a 15 s default timeout and 5 000-char output cut); its step limit is the original's 50 turns, and its model settings are Pi's (the original used temperature 0.0)."
+  - "Snippet file names in the result are absolute Git Bash paths of the workspace (the original's are absolute container paths); a recorded span whose file cannot be read is left out."
 tools: [trae-bash, find-code-context]
