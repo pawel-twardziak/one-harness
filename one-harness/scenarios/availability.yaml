@@ -1,0 +1,44 @@
+# Which of the chosen models work on the user's logins, at their lowest and highest thinking level (Pi 1.8.0 catalog).
+# OpenAI models appear under openai and openai-codex: it is not known which one the "openai" OAuth login serves.
+variants: [bash-only]
+tasks: [smoke]
+repeats: 1
+isolation: docker
+skipUnavailable: true
+models:
+  - anthropic/claude-opus-5-5:low
+  - anthropic/claude-opus-5-5:max
+  - anthropic/claude-sonnet-5-5:low
+  - anthropic/claude-sonnet-5-5:max
+  - anthropic/claude-haiku-5-5:off
+  - anthropic/claude-haiku-5-5:max
+  - openai/gpt-6.2-astra:low
+  - openai/gpt-6.2-astra:max
+  - openai/gpt-6.2-sol:low
+  - openai/gpt-6.2-sol:max
+  - openai/gpt-6-luna:off
+  - openai/gpt-6-luna:max
+  - openai-codex/gpt-6.2-astra:minimal
+  - openai-codex/gpt-6.2-astra:max
+  - openai-codex/gpt-6.2-sol:minimal
+  - openai-codex/gpt-6.2-sol:max
+  - openai-codex/gpt-6-luna:off
+  - openai-codex/gpt-6-luna:max
+  - xai/grok-4.7:low
+  - xai/grok-4.7:xhigh
+  - xai/grok-4.6:low
+  - xai/grok-4.6:xhigh
+  - xai/grok-4.3:off
+  - xai/grok-4.3:xhigh
+  - github-copilot/gemini-4-argon:low
+  - github-copilot/gemini-4-argon:high
+  - github-copilot/gemini-4-hydrogen:low
+  - github-copilot/gemini-4-hydrogen:xhigh
+  - github-copilot/gemini-3.8-flash:low
+  - github-copilot/gemini-3.8-flash:high
+  - ollama-local/qwen4:latest:off
+  - ollama-local/qwen4:latest:high
+  - ollama-local/gemma4:26b:off
+  - ollama-local/gemma4:26b:high
+  - ollama-local/gemma4:12b:off
+  - ollama-local/gemma4:12b:high
