@@ -238,7 +238,7 @@ the runner stays the reliable way to get an exact variant. This usage is not cov
 | `endReason` | see "How a run goes" |
 | `checkPassed`, `checkExitCode` | result of the task's `check`; empty if there was none or the run was aborted |
 | `durationMs` | wall time of the Pi process |
-| `modelCalls`, `toolCalls`, `toolCallsByName` | model requests; tool calls in total and as JSON by tool name |
+| `modelCalls`, `toolCalls`, `toolCallsByName` | model requests of the agent (an aborted or failed request with zero usage never reached the provider and is not counted); tool calls in total and as JSON by tool name |
 | `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens` | from Pi's usage data, including compaction summaries |
 | `costUsd` | Pi's total cost; notional for OAuth, zero for local |
 | `subagentTokens`, `subagentCostUsd` | the `find_code_context` subagent, counted apart from the main agent |

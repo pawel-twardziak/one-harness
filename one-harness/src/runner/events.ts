@@ -114,11 +114,12 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
       case "message_end":
         if (msg?.role === "assistant") {
           inFlight = undefined;
-          // Pi's synthetic message after ctx.abort() (stopReason "aborted", zero usage) is not a model call;
-          // an aborted message with usage reached the provider and counts.
+          // Pi's synthetic message after ctx.abort() (stopReason "aborted", zero usage) is not a model call, and
+          // neither is an error with zero usage (a request that never reached the provider: connection refused,
+          // a rejected request without usage). An aborted or failed message with usage reached the provider and counts.
           const u = isRec(msg.usage) ? msg.usage : {};
           const noUsage = num(u.input) + num(u.output) + num(u.cacheRead) + num(u.cacheWrite) + num(u.totalTokens) === 0;
-          if (msg.stopReason === "aborted" && noUsage) break;
+          if ((msg.stopReason === "aborted" || msg.stopReason === "error") && noUsage) break;
           m.modelCalls++;
           addUsage(msg.usage);
         }

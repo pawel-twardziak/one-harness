@@ -172,6 +172,15 @@ describe("computeMetrics: aborted assistant messages", () => {
     expect(m.modelCalls).toBe(2);
     expect(m.totalTokens).toBe(30);
   });
+  it("does not count an error message with zero usage (the request never reached the provider)", () => {
+    const m = computeMetrics([end("toolUse", used), end("error", zero), end("error", {})], emptyDirs());
+    expect(m.modelCalls).toBe(1);
+    expect(m.totalTokens).toBe(15);
+  });
+  it("counts an error message that carries usage", () => {
+    const m = computeMetrics([end("toolUse", used), end("error", used)], emptyDirs());
+    expect(m.modelCalls).toBe(2);
+  });
 });
 
 describe("computeMetrics: compaction usage", () => {
