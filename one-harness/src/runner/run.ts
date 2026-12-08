@@ -10,7 +10,7 @@ import { decodeOutput, killTree, spawnShell } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
-import { effectiveLimits, type ContextSpec, type Limits, type ResolvedVariant } from "../variants/schema.js";
+import { effectiveLimits, type ContextOverride, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
 import { buildPiInvocation, loadEnv, resolvePiEntry, workdirFor } from "./invocation.js";
@@ -27,7 +27,7 @@ export interface RunSpec {
   model: string;
   task: string;
   repeat: number;
-  overrides?: { context?: ContextSpec; thinking?: string; limits?: Limits };
+  overrides?: { context?: ContextOverride; thinking?: string; limits?: Limits };
 }
 export type EndReason = "completed" | "max_turns" | "max_cost" | "max_minutes" | "pi_error" | "aborted" | "harness_error";
 export interface RunRecord {

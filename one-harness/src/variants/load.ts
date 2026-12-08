@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 import { readPrompt, PROMPTS_DIR } from "./prompt.js";
-import { BUILTIN_TOOLS, MODULES, type ContextSpec, type Limits, type ResolvedVariant } from "./schema.js";
+import { BUILTIN_TOOLS, MODULES, type ContextOverride, type ContextSpec, type Limits, type ResolvedVariant } from "./schema.js";
 
 export const VARIANTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../variants");
 
@@ -64,16 +64,23 @@ export function loadVariant(name: string, dir: string = VARIANTS_DIR): ResolvedV
   return resolveChain(name, dir, []);
 }
 
-/** Scenario overrides: returns a new variant; `limits` are merged, `context` is replaced. */
+/**
+ * Scenario overrides: returns a new variant; `limits` are merged. A `context` with a `mode` replaces the variant's
+ * context (compaction defaults to the mode's default); a `context` with only `compaction` keeps the variant's mode.
+ */
 export function applyOverrides(
   v: ResolvedVariant,
-  o: { context?: ContextSpec; thinking?: string; limits?: Limits },
+  o: { context?: ContextOverride; thinking?: string; limits?: Limits },
 ): ResolvedVariant {
+  const context = !o.context ? { ...v.context }
+    : o.context.mode !== undefined ? normalizeContext(o.context as ContextSpec)
+    : o.context.compaction !== undefined ? { ...v.context, compaction: o.context.compaction }
+    : { ...v.context };
   return {
     ...v,
     deviations: [...v.deviations],
     tools: [...v.tools],
-    context: o.context ? normalizeContext(o.context) : { ...v.context },
+    context,
     settings: { ...v.settings, ...(o.thinking !== undefined ? { thinking: o.thinking } : {}) },
     limits: { ...v.limits, ...o.limits },
   };

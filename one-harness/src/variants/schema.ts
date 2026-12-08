@@ -13,6 +13,8 @@ export function effectiveLimits(...sources: (Limits | undefined)[]): Limits {
   return out;
 }
 export interface ContextSpec { mode: "pi" | "self-managed"; compaction?: boolean }
+/** A scenario/CLI context override: `mode` replaces the variant's context; `compaction` alone changes only compaction. */
+export type ContextOverride = Partial<ContextSpec>;
 export interface ResolvedVariant { name: string; source: string; deviations: string[]; tools: string[]; prompt: string; context: ContextSpec; settings: { thinking?: string }; limits: Limits; userTemplate?: string }
 
 /** Pi's built-in tools; a variant may list these by name in `tools`. */

@@ -80,8 +80,10 @@ npm run oh -- matrix scenarios/smoke-all.yaml
 ```
 
 `run` options: `--variant`, `--model`, `--task` (required); `--repeats N`; `--context pi|self-managed`,
-`--compaction true|false`; `--thinking <level>`; `--max-turns N`, `--max-cost USD`, `--max-minutes N`. Each run prints a
-one-line summary: run id, end reason, check result, model calls, tool calls, tokens, cost, authType, duration.
+`--compaction true|false`; `--thinking <level>`; `--max-turns N`, `--max-cost USD`, `--max-minutes N`. `--context` replaces
+the variant's context (compaction then defaults to on for `pi`, off for `self-managed`); `--compaction` alone changes only
+the variant's compaction. Numbers must be positive (`--max-turns` and `--repeats` integers); anything else is an error,
+not "no limit". The same rules hold for `overrides.context` in a scenario. Each run prints a one-line summary: run id, end reason, check result, model calls, tool calls, tokens, cost, authType, duration.
 Ctrl+C kills the running Pi, records that run as `aborted`, and starts nothing further.
 
 `matrix <file>` runs variants x models x tasks x repeats, in that nesting order and one run at a time. Before the first
