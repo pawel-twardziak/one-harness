@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPiInvocation, writeRunConfig } from "../../src/runner/invocation.js";
+import { buildPiInvocation, writeRunConfig, workdirFor } from "../../src/runner/invocation.js";
 import { applyOverrides, loadVariant } from "../../src/variants/load.js";
 import { toShellPath } from "../../src/core/paths.js";
 import type { RunConfig } from "../../src/core/run-config.js";
@@ -97,6 +97,17 @@ describe("buildPiInvocation", () => {
     const c2 = { ...cfg("bash-only"), thinking: "low" };
     expect(opt(buildPiInvocation(c2, "x", { envFile: join(base, "none.env") }).args, "--thinking")).toBe("low");
     expect(buildPiInvocation(cfg("bash-only"), "x", { envFile: join(base, "none.env") }).args).not.toContain("--thinking");
+  });
+
+  it("{workdir} is a Git Bash path with a bash tool, a Windows path with forward slashes without one (ms-python)", () => {
+    const py = cfg("ms-python");
+    expect(workdirFor(py)).toBe(norm(py.workspaceDir));
+    expect(workdirFor(py)).not.toContain("\\");
+    expect(workdirFor(py)).toMatch(/^[A-Za-z]:\//);
+    for (const name of ["ms-bashonly", "ms-atomic", "freehand", "one-tool", "pi-default"]) {
+      const c = cfg(name);
+      expect(workdirFor(c)).toBe(toShellPath(c.workspaceDir));
+    }
   });
 
   it("extraExtensions and promptOverride", () => {

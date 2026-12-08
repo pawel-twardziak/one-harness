@@ -44,6 +44,17 @@ function loadEnv(envFile: string): Record<string, string> {
   return out;
 }
 
+/**
+ * The workspace path as the model sees it ({workdir}). Git Bash form (/c/...) when the variant has a
+ * bash tool; a variant without one (ms-python) runs a Windows program that cannot open /c/... paths,
+ * so it gets the Windows path with forward slashes (C:/...).
+ */
+export function workdirFor(cfg: RunConfig): string {
+  const v = cfg.variant;
+  const names = [...v.tools, ...v.tools.flatMap((t) => (t in MODULES ? MODULES[t as ModuleName].registers : []))];
+  return names.includes("bash") ? toShellPath(cfg.workspaceDir) : cfg.workspaceDir.split(String.fromCharCode(92)).join("/");
+}
+
 export function buildPiInvocation(
   cfg: RunConfig,
   userMessage: string,
@@ -82,7 +93,7 @@ export function buildPiInvocation(
   const prompt = assemblePrompt(v, {
     transcript_path: toShellPath(join(cfg.ctxDir, "transcript.json")),
     image_part: IMAGE_PART,
-    workdir: toShellPath(cfg.workspaceDir),
+    workdir: workdirFor(cfg),
   });
   if (opts.promptOverride !== undefined || prompt.kind === "replace") {
     const file = join(cfg.runDir, "system-prompt.md");

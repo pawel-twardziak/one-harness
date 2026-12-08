@@ -6,7 +6,6 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { parse } from "yaml";
-import { toShellPath } from "../core/paths.js";
 import { decodeOutput, killTree, spawnShell } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
 import { effectiveLimits } from "../limits/limits.js";
@@ -14,7 +13,7 @@ import { applyOverrides, loadVariant, validateVariant } from "../variants/load.j
 import { renderUserMessage } from "../variants/prompt.js";
 import type { ContextSpec, Limits, ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, parseJsonl, type RunMetrics } from "./events.js";
-import { buildPiInvocation, resolvePiEntry } from "./invocation.js";
+import { buildPiInvocation, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -182,7 +181,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   let exitCode: number | null = null;
   let spawnFailed = false;
   if (!signal?.aborted) {
-    const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, toShellPath(cfg.workspaceDir)));
+    const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
     const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
       cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
