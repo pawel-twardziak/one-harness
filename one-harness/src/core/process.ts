@@ -190,5 +190,6 @@ export async function killTagged(tag: string): Promise<void> {
     if (wins.length) await run("taskkill", [...wins.flatMap((w) => ["/PID", w]), "/T", "/F"]);
     return;
   }
-  for (const r of rows) try { process.kill(Number(r[0]), "SIGKILL"); } catch { /* gone */ }
+  // The caller carries the tag too (Pi calls this from an extension's session_shutdown in a container run).
+  for (const r of rows) if (Number(r[0]) !== process.pid) try { process.kill(Number(r[0]), "SIGKILL"); } catch { /* gone */ }
 }

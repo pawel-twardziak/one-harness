@@ -1,6 +1,7 @@
 // Self-managed context mode on a real API: the freehand variant reads five files, removes their tool
 // results from transcript.json, and reports. Model: anthropic/claude-sonnet-5 via the user's Pi OAuth login
-// (OH_SM_MODEL overrides it, e.g. ollama-local/qwen4:latest for a free dry run).
+// (OH_SM_MODEL overrides it, e.g. ollama-local/qwen4:latest for a free dry run). OH_SM_ISOLATION=docker runs the same
+// tests in docker isolation.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { executeRun, type RunRecord } from "../../src/runner/run.js";
 import type { EditRecord } from "../../src/context/transcript.js";
 
 const MODEL = process.env.OH_SM_MODEL ?? "anthropic/claude-sonnet-5";
+const ISOLATION = process.env.OH_SM_ISOLATION === "docker" ? { isolation: "docker" as const } : {};
 const runsDir = mkdtempSync(join(tmpdir(), "oh-sm-itest-"));
 const tasksDir = mkdtempSync(join(tmpdir(), "oh-sm-tasks-"));
 const REVERT = "[harness] the API rejected your edited transcript";
@@ -68,11 +70,11 @@ function report(label: string, r: RunRecord) {
   console.log(`${label}: assistant ends=${JSON.stringify(assistantEnds(r))}`);
 }
 
-describe(`self-managed context with ${MODEL} (freehand variant)`, () => {
+describe(`self-managed context with ${MODEL} (freehand variant${ISOLATION.isolation ? ", docker isolation" : ""})`, () => {
   for (const thinking of [undefined, "high"] as const) {
     it(`five files${thinking ? ` with --thinking ${thinking}` : ""}: the model shrinks its transcript and the run completes`, async () => {
       const r = await executeRun(
-        { variant: "freehand", model: MODEL, task: "five-files", repeat: 1, overrides: { limits: { maxTurns: 25 }, ...(thinking ? { thinking } : {}) } },
+        { variant: "freehand", model: MODEL, task: "five-files", repeat: 1, overrides: { limits: { maxTurns: 25 }, ...(thinking ? { thinking } : {}) }, ...ISOLATION },
         { runsDir, tasksDir },
       );
       report(`thinking=${thinking ?? "default"}`, r);
@@ -101,7 +103,7 @@ describe(`self-managed context with ${MODEL} (freehand variant)`, () => {
   // python/node path, not on the harness.
   it.runIf(process.env.OH_SM_IMAGE === "1")("view an image: an image part in Pi's shape added to transcript.json is accepted by the API", async () => {
     const r = await executeRun(
-      { variant: "freehand", model: MODEL, task: "view-image", repeat: 1, overrides: { limits: { maxTurns: 12 } } },
+      { variant: "freehand", model: MODEL, task: "view-image", repeat: 1, overrides: { limits: { maxTurns: 12 } }, ...ISOLATION },
       { runsDir, tasksDir },
     );
     report("image", r);

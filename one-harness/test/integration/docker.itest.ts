@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { dockerOps, wslDocker } from "../../src/runner/docker.js";
+import { resolvePiEntry } from "../../src/runner/invocation.js";
+import { executeRun } from "../../src/runner/run.js";
 
 const started: string[] = [];
 afterEach(async () => {
@@ -77,6 +79,11 @@ describe("dockerOps with real Docker", () => {
     expect(existsSync(join(first.runDir, "leak"))).toBe(false);
   });
 
+  it("python is on PATH (the ms-python tool runs `python`), as are python3, pip and git", async () => {
+    const { name } = await container();
+    expect((await dockerOps.check(name, "python --version && python3 --version && pip --version && git --version", 60_000)).passed).toBe(true);
+  });
+
   it("the container reaches Ollama on the Windows host at localhost:11434", async () => {
     const { name } = await container();
     expect((await dockerOps.check(name, "curl -sf localhost:11434/api/tags >/dev/null", 60_000)).passed).toBe(true);
@@ -86,5 +93,36 @@ describe("dockerOps with real Docker", () => {
     const { name } = await container();
     await dockerOps.remove(name);
     expect(docker(["ps", "-a", "--filter", `name=^${name}$`, "-q"]).stdout.trim()).toBe("");
+  });
+});
+
+describe("runs in docker isolation", () => {
+  const runsDir = mkdtempSync(join(tmpdir(), "oh-docker-runs-"));
+  const gone = (name: string) => docker(["ps", "-a", "--filter", `name=^${name}$`, "-q"]).stdout.trim() === "";
+
+  it("bash-only smoke on ollama-local/gemma4:12b passes its check, copies the workspace back and leaves no container", async () => {
+    const r = await executeRun({ variant: "bash-only", model: "ollama-local/gemma4:12b", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir });
+    expect(r.endReason).toBe("completed");
+    expect(r.check.passed).toBe(true);
+    expect(r.image).toMatch(/^sha256:/);
+    expect(existsSync(join(runsDir, r.runId, "workspace", "sum.txt"))).toBe(true);
+    expect(gone(`${r.runId}-p${process.pid}`)).toBe(true);
+  });
+
+  it("freehand (its bash tool kills tagged processes at session end) completes without killing Pi itself", async () => {
+    const r = await executeRun({ variant: "freehand", model: "ollama-local/gemma4:12b", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir });
+    expect(r.endReason).toBe("completed");
+  });
+
+  it("an OAuth model in a container, then Pi on the host still works with the same login", async () => {
+    const r = await executeRun({ variant: "bash-only", model: "anthropic/claude-haiku-5-5", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir });
+    expect(r.authType).toBe("oauth");
+    expect(r.endReason).toBe("completed");
+    const host = spawnSync(process.execPath, [
+      resolvePiEntry(), "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
+      "--provider", "anthropic", "--model", "claude-haiku-5-5", "-p", "Reply with the single word OK",
+    ], { encoding: "utf8", windowsHide: true, timeout: 120_000 });
+    expect(host.status).toBe(0);
+    expect(host.stdout).toContain("OK");
   });
 });
