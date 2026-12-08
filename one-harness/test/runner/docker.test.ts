@@ -20,13 +20,12 @@ describe("wslDocker", () => {
 });
 
 describe("runMounts", () => {
-  it("mounts the run dir, the code read-only and the whole Pi agent dir", () => {
-    expect(runMounts("C:\\r\\runs\\id", "C:\\r", "C:\\Users\\t\\.pi\\agent")).toEqual([
+  it("mounts the run dir and the code read-only, never the host's Pi agent dir", () => {
+    expect(runMounts("C:\\r\\runs\\id", "C:\\r")).toEqual([
       { host: "C:\\r\\runs\\id", container: "/oh-run" },
       { host: "C:\\r\\src", container: "/oh/src", readOnly: true },
       { host: "C:\\r\\models", container: "/oh/models", readOnly: true },
       { host: "C:\\r\\prompts", container: "/oh/prompts", readOnly: true },
-      { host: "C:\\Users\\t\\.pi\\agent", container: "/root/.pi/agent" },
     ]);
   });
 });

@@ -1,7 +1,7 @@
 // Runs one Pi session for a (variant, model, task) triple and records the outcome.
 import { spawn as nodeSpawn, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
@@ -11,9 +11,10 @@ import type { RunConfig } from "../core/run-config.js";
 import { PROVIDER_KEY_VARS } from "../core/provider-keys.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
-import { effectiveLimits, type ContextOverride, type Limits, type ResolvedVariant } from "../variants/schema.js";
+import { DEFAULT_LIMITS, effectiveLimits, type ContextOverride, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
+import { prepareAgentDir, type AgentDirOpts } from "./container-auth.js";
 import { CONTAINER, dockerOps, runMounts, type DockerOps } from "./docker.js";
 import { buildPiInvocation, containerRunConfig, dockerExecInvocation, loadEnv, piProcessEnv, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
@@ -65,6 +66,8 @@ export interface ExecuteOpts {
   listModels?: () => Set<string> | undefined;
   /** Docker operations for docker isolation (default: dockerOps, Docker in WSL). */
   docker?: DockerOps;
+  /** Host-side OAuth refresh before a docker run (default: `pi auth print-bearer-token`). */
+  printBearer?: AgentDirOpts["printBearer"];
 }
 
 /** How long after maxMinutes the runner waits for the limits extension before it kills Pi itself. */
@@ -288,8 +291,22 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     if (box) {
       image = ops.imageId();
       containerUp = true; // a failed start may still leave a container to remove
-      await ops.start(tag, runMounts(runDir, ROOT, join(homedir(), ".pi", "agent")));
+      await ops.start(tag, runMounts(runDir, ROOT));
       await ops.copyIn(tag, cfg.workspaceDir, CONTAINER.work);
+      // Holds an access token: written outside the run dir and deleted once it is in the container.
+      const agentCopy = mkdtempSync(join(tmpdir(), "oh-agent-"));
+      try {
+        prepareAgentDir(cfg.model.provider, agentCopy, {
+          hostAgentDir: join(homedir(), ".pi", "agent"),
+          // The run's limit, the one-minute backstop grace, Pi's own five-minute refresh window and a minute of margin.
+          // No more: OpenAI's tokens last one hour.
+          minValidityMinutes: (cfg.limits.maxMinutes ?? DEFAULT_LIMITS.maxMinutes) + 7,
+          printBearer: opts.printBearer,
+        });
+        await ops.copyIn(tag, agentCopy, CONTAINER.agentDir);
+      } finally {
+        rmSync(agentCopy, { recursive: true, force: true });
+      }
     }
 
     const signal = opts.signal;

@@ -25,15 +25,11 @@ export function wslDocker(args: string[]): { command: string; args: string[] } {
 
 export interface Mount { host: string; container: string; readOnly?: boolean }
 
-/**
- * The run directory, the one-harness code Pi's extensions load (read-only) and the whole Pi agent directory: the whole
- * directory, so the auth.json.lock that guards OAuth refreshes is shared by Pi on the host and Pi in the container.
- */
-export function runMounts(hostRunDir: string, hostRoot: string, hostAgentDir: string): Mount[] {
+/** The run directory and the one-harness code Pi's extensions load (read-only). The Pi agent dir is a copy: container-auth.ts. */
+export function runMounts(hostRunDir: string, hostRoot: string): Mount[] {
   return [
     { host: hostRunDir, container: CONTAINER.runDir },
     ...["src", "models", "prompts"].map((d) => ({ host: join(hostRoot, d), container: `${CONTAINER.root}/${d}`, readOnly: true })),
-    { host: hostAgentDir, container: CONTAINER.agentDir },
   ];
 }
 

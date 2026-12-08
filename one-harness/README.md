@@ -161,7 +161,8 @@ In docker isolation (`--isolation docker`, or `isolation: docker` in a scenario)
 named after the process tag:
 
 1. After the copy to `runs/<runId>/workspace` the runner starts the container from `one-harness-runner` (see "Docker
-   isolation") and copies the workspace into it at `/work`.
+   isolation") and copies the workspace into it at `/work` and the container's own Pi agent directory (with an OAuth
+   login refreshed on the host first) at `/root/.pi/agent`.
 2. Pi runs there through `docker exec -i` in `/work`, as `node` from the image. The container gets only the run's own
    variables and the run's provider key (`-e`). Its JSON events reach `events.jsonl` as in host isolation.
 3. When Pi exits, the runner kills every process in the container except its first one (`kill -9 -1`), so the `check`
@@ -204,12 +205,14 @@ What the container sees:
   back to `runs/<runId>/workspace` after the `check`;
 - this project's `src/`, `models/` and `prompts/` read-only under `/oh` (so code changes need no image rebuild), next to
   the image's own `node_modules` with the Pi version from `package-lock.json`;
-- the whole Pi agent directory (`%USERPROFILE%\.pi\agent`) at `/root/.pi/agent`, read-write. It is the same directory
-  as on the host, never a copy: an OAuth refresh spends a single-use refresh token, and the `auth.json.lock` next to
-  `auth.json` keeps Pi in the container and Pi on the host from writing it at the same time. The model, as `root`, can
-  read and change everything in that directory: the logins in `auth.json`, but also `settings.json`, `models.json`,
-  `trust.json` and the programs under `bin\` that Pi on the host runs. On the host the model can do the same; the
-  container does not protect this directory;
+- its own Pi agent directory at `/root/.pi/agent`. The host's `%USERPROFILE%\.pi\agent` is never mounted: Pi on the
+  host loads extensions, skills and prompts from it, so a model that could write there could run code on the host. The
+  runner copies in `settings.json` (without `packages`), `models.json`, `models-store.json` and an `auth.json` with only
+  the run's provider. An OAuth login is first refreshed on the host (`pi auth print-bearer-token --min-expiry`, under
+  Pi's lock) so that it stays valid for the run's `maxMinutes` + 7 minutes, and is copied without its refresh token: a
+  refresh spends the single-use refresh token, so a refresh in the container would log the host out. The model can read
+  that one access token, but no refresh token and no other provider's login. OpenAI's tokens last one hour, so an OpenAI
+  OAuth run with `maxMinutes` above about 50 ends in `harness_error`;
 - the network of WSL (`--network host`), so Ollama on Windows is at `localhost:11434` as on the host.
 
 One-time setup (needs `sudo` in Ubuntu):

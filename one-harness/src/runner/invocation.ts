@@ -3,7 +3,7 @@
 // Isolation mechanism: Pi's own flags. --no-extensions, --no-skills, --no-prompt-templates,
 // --no-context-files and --no-mcp switch off global/project discovery; explicit -e paths still load.
 // No --agent-dir: it would need a copy of auth.json (OAuth refresh in a copy can invalidate the
-// original), so the user's agent dir stays in use for logins only.
+// original), so in host isolation the user's agent dir stays in use for logins only (docker isolation: container-auth.ts).
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

@@ -422,30 +422,34 @@ describe("appendResultRow CSV", () => {
 
 describe("docker isolation (fake Docker)", () => {
   type Call = string;
-  function fakeOps(over: Partial<Record<keyof DockerOps, () => unknown>> = {}): { ops: DockerOps; calls: Call[] } {
+  function fakeOps(over: Partial<Record<keyof DockerOps, () => unknown>> = {}): { ops: DockerOps; calls: Call[]; copies: { host: string; dir: string }[] } {
     const calls: Call[] = [];
+    const copies: { host: string; dir: string }[] = [];
     const step = <T>(name: keyof DockerOps, value: T) => () => { calls.push(name); return over[name] ? (over[name]!() as T) : value; };
     const ops: DockerOps = {
       imageId: step("imageId", "sha256:fake"),
       start: async () => step("start", undefined)(),
-      copyIn: async () => step("copyIn", undefined)(),
+      copyIn: async (_name, host, dir) => { copies.push({ host, dir }); return step("copyIn", undefined)(); },
       killAll: async () => step("killAll", undefined)(),
       check: async () => step("check", { passed: true, exitCode: 0, output: "ok" })(),
       copyOut: async () => step("copyOut", undefined)(),
       remove: async () => step("remove", undefined)(),
       sweep: async () => step("sweep", [] as string[])(),
     };
-    return { ops, calls };
+    return { ops, calls, copies };
   }
   const dspec = (over: Partial<RunSpec> = {}) => spec({ isolation: "docker", ...over });
 
   it("completed run: container steps in order, Pi through docker exec, isolation and image recorded", async () => {
     const runsDir = tmp();
-    const { ops, calls } = fakeOps();
+    const { ops, calls, copies } = fakeOps();
     let cmd = "", args: string[] = [];
     const capture = ((c: string, a: string[], o: any) => { cmd = c; args = a; return fakeSpawn({ lines: fixtureLines })(c, a, o); }) as unknown as typeof spawn;
     const r = await executeRun(dspec(), { runsDir, spawn: capture, docker: ops });
-    expect(calls).toEqual(["imageId", "start", "copyIn", "killAll", "check", "copyOut", "remove"]);
+    expect(calls).toEqual(["imageId", "start", "copyIn", "copyIn", "killAll", "check", "copyOut", "remove"]);
+    // The container gets its own Pi agent dir; the host copy holding the login is gone after the run.
+    expect(copies.map((c) => c.dir)).toEqual(["/work", "/root/.pi/agent"]);
+    expect(existsSync(copies[1].host)).toBe(false);
     expect(cmd).toBe("wsl.exe");
     expect(args).toEqual(expect.arrayContaining(["docker", "exec", `${r.runId}-p${process.pid}`, "node"]));
     expect(r.endReason).toBe("completed");

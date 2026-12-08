@@ -158,6 +158,23 @@ describe("runs in docker isolation", () => {
     expect(gone(`${r.runId}-p${process.pid}`)).toBe(true);
   });
 
+  it("the container's Pi agent dir is its own copy: one login, no refresh token, nothing from the host's bin or extensions", async () => {
+    // Stand-in for Pi: reports what the container sees, without printing the token.
+    const probe = `const fs=require("fs"),d="/root/.pi/agent",a=JSON.parse(fs.readFileSync(d+"/auth.json","utf8"));
+      console.log("PROBE"+JSON.stringify({ls:fs.readdirSync(d).sort(),providers:Object.keys(a),refresh:a.anthropic.refresh,
+      access:a.anthropic.access.length>0,mounted:fs.readFileSync("/proc/self/mountinfo","utf8").includes(" "+d+" ")}))`;
+    const inspector = ((_cmd: string, args: string[], o: any) => {
+      const name = args[args.indexOf("node") - 1];
+      const { command, args: full } = wslDocker(["exec", "-i", name, "node", "-e", probe]);
+      return spawn(command, full, o);
+    }) as unknown as typeof spawn;
+    const r = await executeRun({ variant: "bash-only", model: "anthropic/claude-haiku-5-5", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir, spawn: inspector });
+    const line = readFileSync(join(runsDir, r.runId, "events.jsonl"), "utf8").split("\n").find((l) => l.startsWith("PROBE"));
+    expect(JSON.parse(line!.slice(5))).toEqual({
+      ls: ["auth.json", "models-store.json", "models.json", "settings.json"], providers: ["anthropic"], refresh: "", access: true, mounted: false,
+    });
+  });
+
   it("an OAuth model in a container, then Pi on the host still works with the same login", async () => {
     const r = await executeRun({ variant: "bash-only", model: "anthropic/claude-haiku-5-5", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir });
     expect(r.authType).toBe("oauth");
