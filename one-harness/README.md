@@ -70,7 +70,21 @@ Pi's built-in providers (Anthropic, OpenAI, Google, xAI and so on) are addressed
 shape of Pi's own `models.json`:
 
 - `ollama-local` (`http://localhost:11434/v1`): registered always. Add a model by appending an entry with `id`, `name`,
-  `reasoning`, `input`, `contextWindow`, `maxTokens` and `cost` (zeros for local).
+  `reasoning`, `input`, `contextWindow`, `maxTokens` and `cost` (zeros for local). Take the first two from what Ollama
+  reports: `curl -s http://localhost:11434/api/show -d '{"model":"<id>"}'` lists `capabilities`; `vision` means
+  `"input": ["text", "image"]` (with `["text"]` Pi replaces every image by a "(tool image omitted ...)" text, so
+  `view_media` shows the model nothing), `thinking` means `"reasoning": true` plus `"thinkingLevelMap": {"off": "none"}`
+  (Pi then sends `reasoning_effort`, by default `medium`, and `--thinking off` really switches thinking off), and a model
+  without `tools` cannot use any tool variant. The gemma4 and qwen models here report vision, tools and thinking;
+  basal-1.5-max reports none of them.
+- **`contextWindow` must be the context Ollama serves, not the model's maximum.** Pi uses it for the compaction
+  threshold and the status line; if it is larger than what Ollama serves, Ollama cuts the prompt silently before Pi
+  compacts. Load the model and read the `CONTEXT` column of `ollama ps`. On this machine (Ollama 0.40,
+  `OLLAMA_CONTEXT_LENGTH` unset, i.e. automatic) that is 262144 for gemma4:12b, gemma4:26b, qwen4 (whose native maximum
+  is 1048576) and qwen3.8:27b, and 32768 for basal; the requests go through the OpenAI-compatible API, which cannot set
+  `num_ctx`, so the server's setting decides. To serve a different context, set `OLLAMA_CONTEXT_LENGTH` for the Ollama
+  server (or the context length in the Ollama app's settings), restart Ollama, check `ollama ps`, and set the same number
+  as `contextWindow`. A smaller automatic context (less free VRAM) must be reflected the same way.
 - `ollama-cloud` (`https://ollama.com/v1`): registered only when `OLLAMA_API_KEY` is set and the `models` array is not
   empty. It starts empty. List what your account offers with
   `curl -H "Authorization: Bearer $OLLAMA_API_KEY" https://ollama.com/v1/models` and add each model as an entry in the

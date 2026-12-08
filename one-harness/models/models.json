@@ -1,15 +1,15 @@
 {
-  "$comment": "Models not built into Pi, in the shape of Pi's models.json. Registered by src/providers/ollama.ts via pi.registerProvider (nothing is written to ~/.pi/agent). ollama-cloud has no models until an OLLAMA_API_KEY is available: add the entries returned by the Ollama Cloud API (GET https://ollama.com/v1/models, header 'Authorization: Bearer $OLLAMA_API_KEY') to its models array, each as {id, name, reasoning, input, contextWindow, maxTokens, cost}. The provider is registered only when OLLAMA_API_KEY is set and it has models.",
+  "$comment": "Models not built into Pi, in the shape of Pi's models.json. Registered by src/providers/ollama.ts via pi.registerProvider (nothing is written to ~/.pi/agent). ollama-local entries follow what the local Ollama reports (POST /api/show -> capabilities: vision -> input image, thinking -> reasoning) and serves (ollama ps -> CONTEXT, with the server's OLLAMA_CONTEXT_LENGTH=0, i.e. automatic, on 2026-12-08: 262144 for the gemma4/qwen models, 32768 for basal); contextWindow must equal the served context, see README 'Models'. thinkingLevelMap.off = none makes --thinking off send reasoning_effort none, which Ollama honours. basal-1.5-max reports no tools capability. ollama-cloud has no models until an OLLAMA_API_KEY is available: add the entries returned by the Ollama Cloud API (GET https://ollama.com/v1/models, header 'Authorization: Bearer $OLLAMA_API_KEY') to its models array, each as {id, name, reasoning, input, contextWindow, maxTokens, cost}. The provider is registered only when OLLAMA_API_KEY is set and it has models.",
   "providers": {
     "ollama-local": {
       "baseUrl": "http://localhost:11434/v1",
       "apiKey": "ollama",
       "api": "openai-completions",
       "models": [
-        { "id": "gemma4:12b", "name": "gemma4:12b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
-        { "id": "gemma4:26b", "name": "gemma4:26b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
-        { "id": "qwen4:latest", "name": "qwen4:latest", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
-        { "id": "qwen3.8:27b", "name": "qwen3.8:27b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "gemma4:12b", "name": "gemma4:12b", "reasoning": true, "input": ["text", "image"], "contextWindow": 262144, "maxTokens": 4096, "thinkingLevelMap": { "off": "none" }, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "gemma4:26b", "name": "gemma4:26b", "reasoning": true, "input": ["text", "image"], "contextWindow": 262144, "maxTokens": 4096, "thinkingLevelMap": { "off": "none" }, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "qwen4:latest", "name": "qwen4:latest", "reasoning": true, "input": ["text", "image"], "contextWindow": 262144, "maxTokens": 4096, "thinkingLevelMap": { "off": "none" }, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "qwen3.8:27b", "name": "qwen3.8:27b", "reasoning": true, "input": ["text", "image"], "contextWindow": 262144, "maxTokens": 4096, "thinkingLevelMap": { "off": "none" }, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
         { "id": "hf.co/Remek/basal-1.5-max-GGUF:Q8_0", "name": "basal-1.5-max Q8_0", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
       ]
     },
