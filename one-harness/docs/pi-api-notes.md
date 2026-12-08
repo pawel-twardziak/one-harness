@@ -85,3 +85,42 @@ ImageContent { type: "image"; data: string /* base64, no data: prefix */; mimeTy
 
 - No assertion failed against Pi's behaviour. One test assertion was adapted: the original "marker string absent from the session file" is a false positive because the model's own reasoning text quotes `[probe] marker`; the test now checks that no `user` or `toolResult` message entry contains it and that there is exactly one `user` message.
 - `npm run test:integration` uses a second config, `vitest.integration.config.ts` (10 min timeout, only `*.itest.ts`); `vitest.config.ts` excludes `*.itest.ts` so `npm test` never calls a model.
+
+## Self-managed context mode (Task 9, observed 2026-12-08 with `anthropic/claude-sonnet-5`, OAuth)
+
+- **What the `context` hook returns is what the provider gets.** `src/context/self-managed.ts` returns its own list
+  (transcript.json contents + Pi messages added since the last write) on every call; the run continues normally,
+  `usage` keeps coming, and Pi's own list (and the session JSONL) stays the unedited history.
+- **Failed request detection.** A rejected request appears in Pi's messages as an assistant message with
+  `stopReason: "error"` and the text in `errorMessage` (Anthropic: `"<status> {json body}"`). Retryable errors
+  (`isRetryableAssistantError`: overloaded, 429, 5xx, network...) are retried by Pi, which omits the failed message
+  from the projected context (`_omitRecoveryAttempt`), so the next `context` call sees the list as before the attempt.
+  A non-retryable error (e.g. HTTP 400) is a hard exit: Pi does not call the model again, `agent_end` and then
+  `agent_before_settle` fire with `outcome: "error"`. In `--mode json` Pi still exits with code 0 (only text mode sets
+  exit 1), so a run record says `completed` even when the last request failed; check the last assistant `stopReason`.
+- **Continuing after a rejected edit.** `agent_before_settle` may return
+  `{ entries: [...event.entries, { type: "custom_message", customType, content, display }], continue: true }`.
+  `continue: true` alone is refused there when the last LLM message is the (error) assistant message
+  (`canContinue` needs a final non-assistant message); the custom message (sent as user text) satisfies it, and
+  `session.prompt()` runs another agent run inside the same `pi --mode json` invocation. The self-managed extension
+  uses this to deliver Freehand's revert note. (Code path read in `agent-session.js`; the live runs below never
+  needed it.)
+- **Pi's converter skips failed assistant messages** (`transformMessages`: `stopReason` `error`/`aborted` are dropped)
+  and inserts `"No result provided"` results for tool calls whose results were deleted, so an edit that removes
+  tool results does not by itself make the request invalid.
+- **Thinking blocks and edits (spec risk "Edycja transcriptu a bloki thinking").** With `--thinking high` the model
+  replaced the text of five earlier `toolResult` messages (19.7k chars each) with one-line placeholders, leaving
+  every assistant message and its signed thinking block (`thinkingSignature`) unchanged. Anthropic accepted the
+  edited transcript (the next request ended with `stopReason: "stop"`, no error). So a changed prefix before signed
+  thinking blocks was not rejected. Not observed: an edit that removes or changes assistant messages carrying
+  thinking blocks (Freehand issue #334); that case would go through the revert path above.
+- **Image part.** A user message `{"role": "user", "content": [{"type": "image", "data": "<base64>", "mimeType": "image/png"}]}`
+  (the `{image_part}` shape from the prompt) added by the model to transcript.json was adopted and the following
+  three requests, which carried it, were accepted (no error). Pi's Anthropic converter sends it as an image block
+  (`convertImageBlock`; the model lists `images: yes`; `images.blockImages` is not set). The model (16x16 red PNG)
+  did not state the colour before the 12-turn limit: it doubted it had received the image, because the image sat
+  before its own last call in the history (mid-turn edits are placed before the current turn's messages, as in
+  Freehand). Acceptance by the API is confirmed; the model's perception of the image was not.
+- **Paths.** The prompt's `/c/...` transcript path works in Git Bash (`cat`, `wc`, redirections), but Windows-native
+  `python`/`node` launched from bash do not resolve `/c/...` inside their own code; the models needed 2-6 turns to
+  switch to `C:/...` paths or pass the path as an argument.
