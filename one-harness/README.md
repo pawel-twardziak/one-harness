@@ -207,8 +207,9 @@ from the original sources where they exist; prompt files in `prompts/` carry a Y
 (MIT), and the variant lists what had to differ.
 
 Self-managed mode (`context.mode: self-managed`) gives the model a `transcript.json` it can edit to rewrite its own
-history; `src/context/self-managed.ts` adopts valid edits through Pi's `context` hook and reverts a rejected one. It
-appends a status line each turn and writes every adopted edit to `ctx/edits.jsonl` (the `contextEdits` metric).
+history; `src/context/self-managed.ts` adopts valid edits through Pi's `context` hook and reverts a rejected one (the
+revert path is verified by unit tests only: no live run so far had an edit rejected by a provider, see
+`docs/pi-api-notes.md`). It appends a status line each turn and writes every adopted edit to `ctx/edits.jsonl` (the `contextEdits` metric).
 Variants that do not carry the context paragraphs in their prompt get `prompts/fragments/self-managed.md` added.
 
 ### Windows specifics
@@ -216,10 +217,13 @@ Variants that do not carry the context paragraphs in their prompt get `prompts/f
 - Variants with a bash tool show the model the workdir and file paths in Git Bash form (`/c/Users/...`).
   Python or Node started by the model are native Windows programs and do not understand `/c/...` paths; models lose
   turns on this (observed). `ms-python` has no bash, so it is given `C:/...` paths instead.
-- The `ms-*` variants keep Trae's original `bash` interface: `restart` is required and nullable, and `restart` wins over
+- The `ms-*` variants with a bash tool (all but `ms-python`) keep Trae's original `bash` interface: `restart` is required and nullable, and `restart` wins over
   `command`. Weak tool-callers misuse it (for example `restart: true` on every call, which restarts the shell and never
   runs the command), and those runs fail the `check` through no fault of the harness. This is left as in the original on
   purpose.
+- The path of the runs directory must not contain a single quote (`'`). `schmid-bash` and `freehand-bash` put the paths
+  of their pid, log and output files under `artifacts/` in single quotes inside the shell script, so such a path breaks
+  every call.
 
 ## Tasks
 
@@ -262,10 +266,14 @@ The extensions are plain Pi extensions, so they work in an ordinary Pi session, 
 npx pi -e src/tools/freehand-bash.ts -e src/context/self-managed.ts -e src/context/compaction-off.ts
 ```
 
-Without `ONE_HARNESS_RUN_CONFIG` they use defaults: the current directory as workspace, `.one-harness/` for artifacts and
-the transcript. You supply the system prompt yourself (`--system-prompt prompts/freehand.md` is the original text
-including its header; the runner strips the header and fills `{transcript_path}`, `{image_part}` and `{workdir}`), so
-the runner stays the reliable way to get an exact variant. This usage is not covered by tests.
+Without `ONE_HARNESS_RUN_CONFIG` they use defaults: the current directory as workspace and `<cwd>/.one-harness/` for
+artifacts, so the self-managed transcript is `<cwd>/.one-harness/transcript.json`; the limits are the defaults (150
+turns, 30 minutes). You supply the system prompt yourself. `prompts/freehand.md` cannot be passed as it is: the runner
+strips its YAML header and fills its placeholders, and without the runner you have to do that by hand in a copy:
+delete the header, replace `{transcript_path}` with the transcript path in Git Bash form (`/c/.../.one-harness/transcript.json`),
+`{image_part}` with `{"type": "image", "data": "<base64 data, no data: prefix>", "mimeType": "image/png"}` and
+`{workdir}` with the working directory, then pass the copy with `--system-prompt`. The runner stays the reliable way to
+get an exact variant. This usage is not covered by tests.
 
 ## Results
 
@@ -284,8 +292,8 @@ the runner stays the reliable way to get an exact variant. This usage is not cov
 | `durationMs` | wall time of the Pi process |
 | `modelCalls`, `toolCalls`, `toolCallsByName` | model requests of the agent (an aborted or failed request with zero usage never reached the provider and is not counted); tool calls in total and as JSON by tool name |
 | `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens` | from Pi's usage data, including compaction summaries |
-| `costUsd` | Pi's total cost; notional for OAuth, zero for local |
-| `subagentTokens`, `subagentCostUsd` | the `find_code_context` subagent, counted apart from the main agent |
+| `costUsd` | Pi's total cost, including compaction summaries and the subagent; notional for OAuth, zero for local |
+| `subagentTokens`, `subagentCostUsd` | the `find_code_context` subagent, reported separately; they are also included in `totalTokens` and `costUsd` (the input, output and cache columns and `maxContextTokens` are the main agent's only) |
 | `maxContextTokens` | largest context seen in one request |
 | `toolTimeMs` | total time spent executing tools |
 | `shellCommands`, `bashCalls` | shell commands, approximated by splitting on `&&`, `||`, `;`, `|` and newlines outside quotes, and the bash calls they came from |
