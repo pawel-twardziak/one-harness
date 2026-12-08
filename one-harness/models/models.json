@@ -1,0 +1,23 @@
+{
+  "$comment": "Models not built into Pi, in the shape of Pi's models.json. Registered by src/providers/ollama.ts via pi.registerProvider (nothing is written to ~/.pi/agent). ollama-cloud has no models until an OLLAMA_API_KEY is available: add the entries returned by the Ollama Cloud API (GET https://ollama.com/v1/models, header 'Authorization: Bearer $OLLAMA_API_KEY') to its models array, each as {id, name, reasoning, input, contextWindow, maxTokens, cost}. The provider is registered only when OLLAMA_API_KEY is set and it has models.",
+  "providers": {
+    "ollama-local": {
+      "baseUrl": "http://localhost:11434/v1",
+      "apiKey": "ollama",
+      "api": "openai-completions",
+      "models": [
+        { "id": "gemma4:12b", "name": "gemma4:12b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "gemma4:26b", "name": "gemma4:26b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "qwen4:latest", "name": "qwen4:latest", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "qwen3.8:27b", "name": "qwen3.8:27b", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } },
+        { "id": "hf.co/Remek/basal-1.5-max-GGUF:Q8_0", "name": "basal-1.5-max Q8_0", "reasoning": false, "input": ["text"], "contextWindow": 32768, "maxTokens": 4096, "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
+      ]
+    },
+    "ollama-cloud": {
+      "baseUrl": "https://ollama.com/v1",
+      "apiKey": "$OLLAMA_API_KEY",
+      "api": "openai-completions",
+      "models": []
+    }
+  }
+}

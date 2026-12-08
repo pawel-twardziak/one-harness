@@ -1,0 +1,131 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildPiInvocation, writeRunConfig } from "../../src/runner/invocation.js";
+import { applyOverrides, loadVariant } from "../../src/variants/load.js";
+import { toShellPath } from "../../src/core/paths.js";
+import type { RunConfig } from "../../src/core/run-config.js";
+
+let base: string;
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "oh-inv a b-"));
+});
+
+function cfg(variantName: string, overrides: Parameters<typeof applyOverrides>[1] = {}): RunConfig {
+  const runDir = join(base, "run");
+  return {
+    runId: "r1",
+    runDir,
+    workspaceDir: join(runDir, "workspace"),
+    artifactsDir: join(runDir, "artifacts"),
+    ctxDir: join(runDir, "ctx"),
+    variant: applyOverrides(loadVariant(variantName), overrides),
+    model: { provider: "ollama-local", id: "gemma4:12b" },
+    limits: {},
+    taskName: "t",
+    piEntry: "",
+  };
+}
+const norm = (s: string) => s.replace(/\\/g, "/");
+const ext = (args: string[]) => args.flatMap((a, i) => (args[i - 1] === "-e" ? [norm(a)] : []));
+const opt = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+describe("buildPiInvocation", () => {
+  it("pi-default: isolation flags, tools, extensions, session dir, message last", () => {
+    const c = cfg("pi-default");
+    const inv = buildPiInvocation(c, "do it", { envFile: join(base, "none.env") });
+    const a = inv.args;
+    for (const f of ["--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp"]) expect(a).toContain(f);
+    expect(opt(a, "--mode")).toBe("json");
+    expect(opt(a, "--provider")).toBe("ollama-local");
+    expect(opt(a, "--model")).toBe("gemma4:12b");
+    expect(opt(a, "--session-dir")).toBe(join(c.runDir, "session"));
+    expect(opt(a, "--tools")).toBe("read,bash,edit,write");
+    expect(a).not.toContain("--system-prompt");
+    expect(a).not.toContain("--no-builtin-tools");
+    const e = ext(a);
+    expect(e.some((p) => p.endsWith("src/providers/ollama.ts"))).toBe(true);
+    expect(e.some((p) => p.endsWith("src/limits/limits.ts"))).toBe(true);
+    expect(e.some((p) => p.endsWith("compaction-off.ts"))).toBe(false);
+    expect(a[a.length - 1]).toBe("do it");
+    expect(inv.command).toBe(process.execPath);
+    expect(norm(a[0])).toMatch(/pi-coding-agent\/dist\/bundle\/cli\.js$/);
+    expect(inv.cwd).toBe(c.workspaceDir);
+    expect(inv.env.ONE_HARNESS_RUN_CONFIG).toBe(join(c.runDir, "run-config.json"));
+    expect(JSON.parse(readFileSync(inv.env.ONE_HARNESS_RUN_CONFIG, "utf8")).runId).toBe("r1");
+  });
+
+  it("freehand: tool and self-managed extensions, replaced prompt with shell transcript path", () => {
+    const c = cfg("freehand");
+    const inv = buildPiInvocation(c, "go", { envFile: join(base, "none.env") });
+    const a = inv.args;
+    const e = ext(a);
+    expect(e.some((p) => p.endsWith("src/tools/freehand-bash.ts"))).toBe(true);
+    expect(e.some((p) => p.endsWith("src/context/self-managed.ts"))).toBe(true);
+    expect(e.some((p) => p.endsWith("src/context/compaction-off.ts"))).toBe(true);
+    expect(a).toContain("--no-builtin-tools");
+    expect(opt(a, "--tools")).toBe("bash");
+    const file = opt(a, "--system-prompt");
+    expect(file).toBe(join(c.runDir, "system-prompt.md"));
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain(toShellPath(join(c.ctxDir, "transcript.json")));
+    expect(text).not.toMatch(/\{(transcript_path|image_part|workdir)\}/);
+    expect(text).toContain('"type": "image"');
+  });
+
+  it("pi-default + self-managed passes the fragment with --append-system-prompt", () => {
+    const c = cfg("pi-default", { context: { mode: "self-managed" } });
+    const a = buildPiInvocation(c, "go", { envFile: join(base, "none.env") }).args;
+    expect(a).not.toContain("--system-prompt");
+    const file = opt(a, "--append-system-prompt");
+    expect(file).toBe(join(c.runDir, "system-prompt-append.md"));
+    expect(readFileSync(file, "utf8")).toContain(toShellPath(join(c.ctxDir, "transcript.json")));
+  });
+
+  it("compaction: false adds compaction-off", () => {
+    const c = cfg("pi-default", { context: { mode: "pi", compaction: false } });
+    const e = ext(buildPiInvocation(c, "x", { envFile: join(base, "none.env") }).args);
+    expect(e.some((p) => p.endsWith("src/context/compaction-off.ts"))).toBe(true);
+  });
+
+  it("bash-only uses --tools bash; thinking from variant override or cfg", () => {
+    const c = cfg("bash-only", { thinking: "high" });
+    const a = buildPiInvocation(c, "x", { envFile: join(base, "none.env") }).args;
+    expect(opt(a, "--tools")).toBe("bash");
+    expect(opt(a, "--thinking")).toBe("high");
+    const c2 = { ...cfg("bash-only"), thinking: "low" };
+    expect(opt(buildPiInvocation(c2, "x", { envFile: join(base, "none.env") }).args, "--thinking")).toBe("low");
+    expect(buildPiInvocation(cfg("bash-only"), "x", { envFile: join(base, "none.env") }).args).not.toContain("--thinking");
+  });
+
+  it("extraExtensions and promptOverride", () => {
+    const c = cfg("pi-default");
+    const inv = buildPiInvocation(c, "x", { extraExtensions: ["/x/extra.ts"], promptOverride: "CUSTOM", envFile: join(base, "none.env") });
+    expect(ext(inv.args)).toContain("/x/extra.ts");
+    expect(readFileSync(opt(inv.args, "--system-prompt"), "utf8")).toBe("CUSTOM");
+  });
+
+  it(".env variables reach env and process variables win", () => {
+    const envFile = join(base, ".env");
+    writeFileSync(envFile, "OH_T_A=fromfile\nOH_T_B=fromfile\nOH_T_EMPTY=\n# c\n");
+    process.env.OH_T_B = "fromproc";
+    try {
+      const env = buildPiInvocation(cfg("pi-default"), "x", { envFile }).env;
+      expect(env.OH_T_A).toBe("fromfile");
+      expect(env.OH_T_B).toBe("fromproc");
+      expect("OH_T_EMPTY" in env).toBe(false);
+    } finally {
+      delete process.env.OH_T_B;
+    }
+  });
+});
+
+describe("writeRunConfig", () => {
+  it("writes run-config.json in the run dir", () => {
+    const c = cfg("pi-default");
+    const p = writeRunConfig(c);
+    expect(p).toBe(join(c.runDir, "run-config.json"));
+    expect(existsSync(p)).toBe(true);
+  });
+});
