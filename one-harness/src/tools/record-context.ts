@@ -68,10 +68,14 @@ export class ContextSpans {
   }
 }
 
-/** _normalize_fpath: an absolute path stays; a relative one goes under the repo root. */
+/**
+ * _normalize_fpath: an absolute path stays; a relative one goes under the repo root. On Windows a drive-letter path
+ * (C:/... or C:\...) is absolute too: it is turned into the Git Bash form (/c/...) used for all file names here.
+ */
 function normalizePath(path: string, root: string): string {
   path = path.trim();
   if (!path) return root;
+  if (/^[A-Za-z]:[\\/]/.test(path)) return toShellPath(path);
   if (path.startsWith("/")) return path;
   const r = root.replace(/\/+$/, "");
   path = path.replace(/^\/+/, "");

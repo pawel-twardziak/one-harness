@@ -62,6 +62,30 @@ describe("renderSnippets", () => {
   it("returns an empty string for no spans", () => {
     expect(renderSnippets([], dir)).toBe("");
   });
+  it("accepts drive-letter paths (C:/..., C:\\...) and Git Bash paths (/c/...) and shows them in /c/... form (Finding 12)", () => {
+    writeFileSync(join(dir, "a.py"), "l1\nl2\nl3\n");
+    writeFileSync(join(dir, "b.py"), "m1\nm2\n");
+    writeFileSync(join(dir, "c.py"), "n1\nn2\n");
+    const fwd = join(dir, "a.py").split("\\").join("/");
+    const out = renderSnippets([
+      { id: "ctx-0001", filename: fwd, start_line: 1, end_line: 2 },
+      { id: "ctx-0002", filename: join(dir, "b.py"), start_line: 2, end_line: 2 },
+      { id: "ctx-0003", filename: toShellPath(join(dir, "c.py")), start_line: 1, end_line: 1 },
+    ], dir);
+    expect((out.match(/<ContextID/g) ?? []).length).toBe(3);
+    expect(out).toContain(`File and Lines: ${toShellPath(dir)}/a.py:1-2\nContent:\n     1\tl1\n     2\tl2\n`);
+    expect(out).toContain(`File and Lines: ${toShellPath(dir)}/b.py:2-2\nContent:\n     2\tm2\n`);
+    expect(out).toContain(`File and Lines: ${toShellPath(dir)}/c.py:1-1\n`);
+  });
+  it("merges spans of one file given once as C:/... and once as /c/...", () => {
+    writeFileSync(join(dir, "a.py"), "l1\nl2\nl3\nl4\n");
+    const out = renderSnippets([
+      { id: "ctx-0001", filename: join(dir, "a.py").split("\\").join("/"), start_line: 1, end_line: 2 },
+      { id: "ctx-0002", filename: toShellPath(join(dir, "a.py")), start_line: 3, end_line: 4 },
+    ], dir);
+    expect((out.match(/<ContextID/g) ?? []).length).toBe(1);
+    expect(out).toContain(`${toShellPath(dir)}/a.py:1-4`);
+  });
 });
 
 describe("record tools", () => {
