@@ -12,6 +12,7 @@ deviations:
   - "trae-bash marks the end of a command's output with a random per-session token written to stdout and stderr, instead of the fixed '<<exit>>' on stdout only, so command output cannot be mistaken for it and output without a trailing newline works."
   - "trae-bash does not run the conda activation line (source /opt/miniconda3/etc/profile.d/conda.sh; conda activate testbed) that the original prepends to every command outside live mode: it is specific to the SWE-bench containers."
   - "trae-bash honours Pi's abort signal: it kills the command's process tree and starts a new session on the next call. If the shell exits while a command runs, the call returns the original 'bash has exited with returncode N. tool must be restarted.' at once instead of waiting for the 30 s timeout. Concurrent tool calls are run one after another."
+  - "Pi appends to the replaced system prompt (Pi's buildSystemPromptSections, also with --system-prompt) a blank line and a section <cwd>, newline, the task workspace as a Windows path with forward slashes (C:/Users/.../runs/<runId>/workspace), newline, </cwd>; the original prompt has no such section. Its path is in Windows form, while the first message gives the workspace in Git Bash form (/c/...)."
 tools: [trae-bash]
 prompt: ms-trae-bashonly.md
 context: {mode: pi, compaction: true}

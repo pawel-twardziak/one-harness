@@ -12,6 +12,7 @@ deviations:
   - "Sampling settings are the provider defaults, not Freehand's."
   - "The bash tool's timeout_s also rejects a numeric string such as \"5\" (Freehand accepts digit strings); the rejection text is Freehand's."
   - "Bash output over 4 MB is not cut in the file before the 40000-character truncation, and the full-output file path is shown in Git Bash style (/c/...); the truncation marker and exit tail are Freehand's."
+  - "Pi appends to the replaced system prompt (Pi's buildSystemPromptSections, also with --system-prompt) a blank line and a section <cwd>, newline, the task workspace as a Windows path with forward slashes (C:/Users/.../runs/<runId>/workspace), newline, </cwd>; the original prompt has no such section. Its path is in Windows form, while the prompt's other paths are in Git Bash form (/c/...)."
 tools: [freehand-bash]
 prompt: freehand.md
 context: {mode: self-managed, compaction: false}

@@ -9,6 +9,8 @@ deviations:
   - "Code runs in the task workspace on the host, not in a Docker container; the tool's execution semantics (fresh process per call, 120 s timeout, result format with 16384-character cut per stream) follow simple_agent/tools.py, and the result carries the agent.py prefix [Python execution result]. The interpreter is the host's python on Windows, and the project root path is given as a Windows path with forward slashes (C:/...), since there is no bash tool."
   - "The original has no tool description (the model writes blocks); the python tool's description is ours."
   - "Models are called through Pi's provider APIs instead of the original OpenAI-compatible client."
+  - "Pi appends to the replaced system prompt (Pi's buildSystemPromptSections, also with --system-prompt) a blank line and a section <cwd>, newline, the task workspace as a Windows path with forward slashes (C:/Users/.../runs/<runId>/workspace), newline, </cwd>; the original prompt has no such section."
+  - "The python tool's messages for a bad argument (python: missing or invalid argument 'code'; nothing was run. Received: ...) and for an abort (python: execution aborted), and the description of its code parameter (The Python code to execute.), are ours."
 tools: [python]
 prompt: ms-python.md
 context: {mode: pi, compaction: true}
