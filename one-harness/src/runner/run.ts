@@ -61,6 +61,8 @@ export interface ExecuteOpts {
 
 /** How long after maxMinutes the runner waits for the limits extension before it kills Pi itself. */
 export const BACKSTOP_GRACE_MS = 60_000;
+// setTimeout fires at once for a longer delay (Node clamps it to 1 ms), so a longer backstop is not armed.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Task `workspace` is resolved relative to the task directory. */
 export function loadTask(name: string, dir: string = TASKS_DIR): Task {
@@ -205,6 +207,9 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
 
   const runId = `${timestamp()}-${safeId(spec.variant)}-${safeId(spec.model)}-${safeId(spec.task)}-${index}`;
   const runDir = resolve(runsDir, runId);
+  // Processes are killed by this tag at run end. The runner's pid keeps it apart from a run with the same id in
+  // another runner process (same second, same variant, model, task and repeat).
+  const tag = `${runId}-p${process.pid}`;
   const cfg: RunConfig = {
     runId, runDir,
     workspaceDir: join(runDir, "workspace"),
@@ -226,7 +231,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     return await runInDir();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    await killTagged(runId);
+    await killTagged(tag);
     try { appendFileSync(stderrFile, `[runner] harness error: ${e instanceof Error && e.stack ? e.stack : msg}\n`); } catch { /* best effort */ }
     let events: unknown[] = [];
     try { events = existsSync(eventsFile) ? parseJsonl(readFileSync(eventsFile)) : []; } catch { /* no events */ }
@@ -256,7 +261,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     let backstopHit = false;
     const grace = opts.backstopGraceMs ?? BACKSTOP_GRACE_MS;
     if (!signal?.aborted) {
-      const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
+      const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)), { procTag: tag });
       const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
         cwd: inv.cwd, env: piProcessEnv(inv), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
       });
@@ -269,7 +274,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
       // Backstop: the limits extension aborts Pi at maxMinutes; if Pi is still running after a grace period
       // (a hung extension, a blocking tool, Pi ignoring the abort), the runner kills it and records max_minutes.
       const maxMs = cfg.limits.maxMinutes !== undefined ? cfg.limits.maxMinutes * 60_000 : undefined;
-      const backstop = maxMs === undefined ? undefined : setTimeout(() => {
+      const backstop = maxMs === undefined || maxMs + grace > MAX_TIMER_MS ? undefined : setTimeout(() => {
         backstopHit = true;
         appendFileSync(stderrFile, `[runner] Pi did not stop at maxMinutes ${cfg.limits.maxMinutes}; killed after a grace of ${grace} ms\n`);
         if (child.pid) void killTree(child.pid);
@@ -284,7 +289,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     const durationMs = Date.now() - started;
     // Pi is gone; whatever it or the model started and left running (background jobs, orphans) goes too, before the
     // check looks at the workspace.
-    await killTagged(runId);
+    await killTagged(tag);
 
     const events = parseJsonl(readFileSync(eventsFile));
     let endReason: EndReason;
@@ -297,8 +302,8 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
 
     const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
     // The check runs after a Pi error or a limit too (only an operator abort skips it).
-    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir, runId);
-    await killTagged(runId); // the check's own leftovers
+    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir, tag);
+    await killTagged(tag); // the check's own leftovers
 
     const record: RunRecord = {
       runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),

@@ -141,7 +141,8 @@ overrides:                      # optional, applied to every run
 4. A run that ends in a Pi error, a limit or a crash still gets a record, a row and a `check`. Only an operator abort
    (`aborted`) skips the `check`.
 5. Nothing the run started outlives it. Pi and everything below it get the environment variable
-   `ONE_HARNESS_PROC_TAG=<runId>` (a `find_code_context` subagent `<runId>/sub-<n>`), which child processes inherit,
+   `ONE_HARNESS_PROC_TAG=<runId>-p<runner pid>` (a `find_code_context` subagent `<runId>-p<runner pid>/sub-<n>`; the pid
+   keeps two runners apart that start the same run in the same second), which child processes inherit,
    also when they are put in the background or orphaned (`cmd &`, `nohup`), also those of Pi's own `bash` tool and
    native programs started from Git Bash. When Pi exits, and again after the `check`, the runner kills every process
    that carries the tag (one scan of `/proc/*/environ` in Git Bash, then `taskkill /T /F`); the shell tools and
@@ -154,7 +155,8 @@ Other files in a run directory: `run-config.json` (what the extensions read), `s
 self-managed mode). `runs/` is git-ignored.
 
 End reasons: `completed`, `max_turns`, `max_cost`, `max_minutes` (the limits extension aborted Pi; `max_minutes` also
-when Pi was still running 60 s after `maxMinutes` and the runner killed it, noted in `stderr.log`),
+when Pi was still running 60 s after `maxMinutes` and the runner killed it, noted in `stderr.log`; the runner does not
+arm this backstop for a `maxMinutes` above about 35 790, the longest delay a Node timer can wait),
 `pi_error` (Pi failed, the final request was rejected, or the process could not start), `aborted` (Ctrl+C),
 `harness_error` (the harness itself threw after the run directory was created, e.g. a prompt file could not be read;
 the message is in `stderr.log` and the check output, the check is skipped and the matrix goes on).
@@ -284,7 +286,8 @@ get an exact variant. This usage is not covered by tests.
 | `runId` | timestamp, variant, model, task, repeat index |
 | `variant`, `model`, `task`, `repeat` | what ran; `repeat` is the index within the repeats |
 | `context` | `pi`, `self-managed`, with `/no-compaction` when compaction is off |
-| `thinking` | thinking level if the variant sets one |
+| `thinking` | thinking level the variant or an override asks for; empty means Pi's default |
+| `thinkingUsed` | thinking level Pi recorded on the model's responses (`off` for a model without reasoning); several levels are separated by `/` |
 | `piVersion`, `repoCommit` | Pi version and the git commit of this repo |
 | `authType` | `oauth`, `api_key` or `none` (local models); decides whether `costUsd` is real |
 | `endReason` | see "How a run goes" |
@@ -303,6 +306,12 @@ get an exact variant. This usage is not covered by tests.
 A cell with a comma, a quote or a line break is quoted as in RFC 4180; the file stays parseable after an abort. A
 `results.csv` written with an older column set is renamed to `results-before-<time>.csv` and a new file is started.
 `runs/<runId>/record.json` holds the same data plus the check output.
+
+Compare runs by `thinkingUsed`, not by `thinking`. An empty `thinking` means Pi chose the level: `medium` for a model
+declared with `"reasoning": true`, unless `defaultThinkingLevel` or `modelThinkingLevels` in `~/.pi/agent/settings.json`
+says otherwise, and `off` for a model without reasoning. The local gemma4 and qwen models were declared without
+reasoning before commit `edab11d`, so their earlier rows ran with thinking off and newer rows with an empty `thinking`
+run with `medium`. Pass `--thinking off` (or `thinking: off` in a scenario's overrides) to compare with those rows.
 
 ## Tests
 

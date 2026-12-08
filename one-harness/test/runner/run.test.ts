@@ -11,7 +11,7 @@ import { countProcs, uniqueSleep } from "../helpers/procs.js";
 const FIXTURE = join(import.meta.dirname, "../fixtures/events-bash-x3.jsonl");
 const fixtureLines = readFileSync(FIXTURE, "utf8").split("\n").filter(Boolean);
 
-interface FakeOpts { lines?: string[]; exitCode?: number; hang?: boolean; limit?: { reason: string; value: number }; writeSum?: boolean; pidFile?: string; bgSleep?: number }
+interface FakeOpts { lines?: string[]; exitCode?: number; hang?: boolean; limit?: { reason: string; value: number }; writeSum?: boolean; pidFile?: string; bgSleep?: number; exitAfterMs?: number }
 
 /** A stand-in for spawn(): ignores Pi's command line and runs a Node child that prints recorded JSONL. */
 function fakeSpawn(o: FakeOpts): typeof spawn {
@@ -27,7 +27,7 @@ function fakeSpawn(o: FakeOpts): typeof spawn {
     if (o.bgSleep) require("child_process").spawnSync("C:/Program Files/Git/usr/bin/bash.exe", ["-c", "sleep " + o.bgSleep + " > /dev/null 2>&1 &"], { stdio: "ignore" });
     if (o.limit) { fs.mkdirSync(cfg.artifactsDir, { recursive: true }); fs.writeFileSync(path.join(cfg.artifactsDir, "limit.json"), JSON.stringify(o.limit)); }
     process.stdout.write(fs.readFileSync(${JSON.stringify(linesFile)}));
-    if (o.hang) setInterval(() => {}, 1000); else process.exit(o.exitCode || 0);
+    if (o.hang) setInterval(() => {}, 1000); else if (o.exitAfterMs) setTimeout(() => process.exit(o.exitCode || 0), o.exitAfterMs); else process.exit(o.exitCode || 0);
   `;
   return ((_cmd: string, _args: string[], opts: any) =>
     spawn(process.execPath, ["-e", script], { ...opts, stdio: ["pipe", "pipe", "pipe"] })) as unknown as typeof spawn;
@@ -175,6 +175,13 @@ describe("executeRun", () => {
     expect(r.check.exitCode).not.toBeNull(); // the check still runs
   }, 30000);
 
+  it("backstop: a maxMinutes beyond the timer range (about 35 790 min) does not kill Pi at once", async () => {
+    const r = await executeRun(spec({ overrides: { limits: { maxMinutes: 40_000 } } }), {
+      runsDir: tmp(), backstopGraceMs: 0, spawn: fakeSpawn({ lines: fixtureLines, writeSum: true, exitAfterMs: 1500 }),
+    });
+    expect(r.endReason).toBe("completed");
+  }, 30000);
+
   it("abort mid-run: the process is killed, endReason aborted, matrix stops, CSV stays valid (Review Focus 5)", async () => {
     const runsDir = tmp();
     const pidFile = join(runsDir, "pid.txt");
@@ -225,6 +232,20 @@ describe("process cleanup at run end (Finding 2)", () => {
     const r = await executeRun(spec({ task: "bg" }), { runsDir: tmp(), tasksDir: d, spawn: fakeSpawn({ lines: [] }) });
     expect(r.check.passed).toBe(true);
     expect(await countProcs(`sleep ${n}`)).toBe(0);
+  }, 30_000);
+});
+
+describe("process tag", () => {
+  it("the tag Pi and the check inherit is the run id plus this runner's pid, so two runners with the same run id do not share it", async () => {
+    const d = tmp();
+    mkdirSync(join(d, "tag"), { recursive: true });
+    writeFileSync(join(d, "tag", "task.yaml"), 'prompt: do it\ncheck: printf %s "$ONE_HARNESS_PROC_TAG"\n');
+    let seen: NodeJS.ProcessEnv | undefined;
+    const capture = ((cmd: string, args: string[], o: any) => { seen = o.env; return fakeSpawn({ lines: [] })(cmd, args, o); }) as unknown as typeof spawn;
+    const r = await executeRun(spec({ task: "tag" }), { runsDir: tmp(), tasksDir: d, spawn: capture });
+    const tag = `${r.runId}-p${process.pid}`;
+    expect(seen?.ONE_HARNESS_PROC_TAG).toBe(tag);
+    expect(r.check.output).toBe(tag);
   }, 30_000);
 });
 
@@ -344,6 +365,14 @@ describe("appendResultRow CSV", () => {
     const old = readdirSync(dir).filter((f) => /^results-before-.*\.csv$/.test(f));
     expect(old).toHaveLength(1);
     expect(readFileSync(join(dir, old[0]), "utf8")).toBe("runId,variant\nold,row\n");
+  });
+
+  it("thinking holds the requested level, thinkingUsed the level Pi used", async () => {
+    const dir = tmp();
+    await executeRun(spec(), { runsDir: dir, spawn: fakeSpawn({ lines: fixtureLines, writeSum: true }) });
+    const rows = parseCsv(readFileSync(join(dir, "results.csv"), "utf8"));
+    expect(rows[1][rows[0].indexOf("thinking")]).toBe("");
+    expect(rows[1][rows[0].indexOf("thinkingUsed")]).toBe("off");
   });
 
   it("writes the header once and quotes values with commas, quotes and newlines", async () => {

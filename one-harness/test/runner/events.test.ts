@@ -183,6 +183,22 @@ describe("computeMetrics: aborted assistant messages", () => {
   });
 });
 
+describe("computeMetrics: thinking level used", () => {
+  const end = (thinkingLevel: string | undefined, stopReason = "toolUse", usage: object = { input: 10, output: 5, totalTokens: 15 }) =>
+    ({ type: "message_end", message: { role: "assistant", stopReason, usage, ...(thinkingLevel ? { thinkingLevel } : {}) } });
+  it("reads the level Pi recorded on the assistant messages of a recorded run", () => {
+    expect(computeMetrics(fixture("events-bash-x3.jsonl"), emptyDirs()).thinkingLevels).toEqual(["off"]);
+  });
+  it("lists each distinct level once, in order of first use, and skips messages without one", () => {
+    const m = computeMetrics([end("medium"), end(undefined), end("medium"), end("high")], emptyDirs());
+    expect(m.thinkingLevels).toEqual(["medium", "high"]);
+  });
+  it("ignores messages that are not model calls (zero-usage abort)", () => {
+    const m = computeMetrics([end("medium"), end("off", "aborted", { input: 0, output: 0, totalTokens: 0 })], emptyDirs());
+    expect(m.thinkingLevels).toEqual(["medium"]);
+  });
+});
+
 describe("computeMetrics: compaction usage", () => {
   const compactionEnd = (u: object | undefined, extra: object = {}) => ({
     type: "compaction_end", reason: "threshold",

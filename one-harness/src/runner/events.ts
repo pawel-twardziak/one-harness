@@ -64,6 +64,8 @@ export interface RunMetrics {
   contextEdits: number;
   contextEditSizes: { before: number; after: number }[];
   compactions: number;
+  /** Distinct thinking levels Pi recorded on the counted assistant messages, in order of first use. */
+  thinkingLevels: string[];
 }
 
 type Rec = Record<string, unknown>;
@@ -84,7 +86,7 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
   const m: RunMetrics = {
     modelCalls: 0, toolCalls: 0, toolCallsByName: {}, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
     cacheWriteTokens: 0, totalTokens: 0, costUsd: 0, maxContextTokens: 0, toolTimeMs: 0, shellCommands: 0,
-    bashCalls: 0, subagent: { tokens: 0, costUsd: 0 }, contextEdits: 0, contextEditSizes: [], compactions: 0,
+    bashCalls: 0, subagent: { tokens: 0, costUsd: 0 }, contextEdits: 0, contextEditSizes: [], compactions: 0, thinkingLevels: [],
   };
   const addUsage = (u: unknown, context = true) => {
     const usage = isRec(u) ? u : {};
@@ -122,6 +124,7 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
           if ((msg.stopReason === "aborted" || msg.stopReason === "error") && noUsage) break;
           m.modelCalls++;
           addUsage(msg.usage);
+          if (typeof msg.thinkingLevel === "string" && !m.thinkingLevels.includes(msg.thinkingLevel)) m.thinkingLevels.push(msg.thinkingLevel);
         }
         break;
       case "compaction_end": {

@@ -135,9 +135,10 @@ export function spawnBashSession(opts: { cwd: string; env: Record<string, string
 }
 
 /**
- * Every process a run starts carries this environment variable (value: the run id; a find_code_context subagent gets
- * `<run id>/sub-<n>`). Children inherit it, also after they are reparented (`cmd &`, `nohup`), also those started by
- * Pi's own bash tool, and native programs started from Git Bash. killTagged() finds them by it.
+ * Every process a run starts carries this environment variable (value: the run id plus `-p<runner pid>`; a
+ * find_code_context subagent gets `<that>/sub-<n>`). Children inherit it, also after they are reparented (`cmd &`,
+ * `nohup`), also those started by Pi's own bash tool, and native programs started from Git Bash. killTagged() finds
+ * them by it.
  */
 export const PROC_TAG_VAR = "ONE_HARNESS_PROC_TAG";
 
