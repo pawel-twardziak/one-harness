@@ -49,6 +49,16 @@ Things to know about this:
 - **Cost for OAuth providers is notional.** For an Anthropic or OpenAI login Pi still prices the tokens at list
   prices. Nothing is charged; the run uses the subscription's limits. `authType = oauth` in the CSV marks such rows.
   Only `authType = api_key` rows are real spend.
+- **Provider keys and the model's commands.** Pi gets only the key variable of the run's provider (for example
+  `ANTHROPIC_API_KEY` for `anthropic/...`, none for `ollama-local`); the other key variables from `.env` or the process
+  environment are removed. The shells of this project's tools (`schmid-bash`, `freehand-bash`, `trae-bash`), the
+  `python` tool and the task's `check` run without any of the five key variables. Pi's own built-in `bash` tool
+  (`pi-default`, `bash-only`, the `find_code_context` subagent) passes Pi's whole environment to the model's commands,
+  so in those variants the run's provider key, if it comes from a variable, is visible to the model (`env`). The runner
+  cannot withhold it: Pi reads API keys from its environment when it sends a request (and `ollama-cloud` interpolates
+  `$OLLAMA_API_KEY`), and Pi's `--api-key` flag would put the key on Pi's command line, which the model can read from
+  the process list just as easily. Use a Pi login (`/login`, kept in `auth.json`) instead of a key variable if this
+  matters.
 - **There is no sandbox.** The model runs commands on your machine, in a copy of the task workspace under
   `runs/<runId>/workspace`, but nothing stops a command from touching other paths. Use only models and tasks you
   would let run in your user account.

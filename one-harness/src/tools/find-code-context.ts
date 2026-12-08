@@ -14,7 +14,7 @@ import { killTagged, killTree, procTag } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 import { effectiveLimits } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl } from "../runner/events.js";
-import { buildPiInvocation, resolvePiEntry } from "../runner/invocation.js";
+import { buildPiInvocation, piProcessEnv, resolvePiEntry } from "../runner/invocation.js";
 import { renderSnippets, type ContextSpan } from "./record-context.js";
 import { traeResultText } from "./trae-bash.js";
 
@@ -132,7 +132,7 @@ export async function runSubagent(parent: RunConfig, n: number, query: string, o
   if (!signal?.aborted) {
     const inv = buildPiInvocation(cfg, query, { procTag: tag });
     const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
-      cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+      cwd: inv.cwd, env: piProcessEnv(inv), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
     child.stdin?.on("error", () => {});
     child.stdin?.end();

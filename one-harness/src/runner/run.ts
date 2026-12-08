@@ -8,12 +8,13 @@ import { parseEnv } from "node:util";
 import { parse } from "yaml";
 import { decodeOutput, killTagged, killTree, PROC_TAG_VAR, spawnShell } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
+import { PROVIDER_KEY_VARS } from "../core/provider-keys.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
 import { effectiveLimits, type ContextOverride, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
-import { buildPiInvocation, loadEnv, resolvePiEntry, workdirFor } from "./invocation.js";
+import { buildPiInvocation, loadEnv, piProcessEnv, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -76,9 +77,6 @@ export function safeId(s: string): string {
   return s.replace(/[^A-Za-z0-9._-]/g, "_");
 }
 
-const KEY_VARS: Record<string, string> = {
-  anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", google: "GEMINI_API_KEY", xai: "XAI_API_KEY", "ollama-cloud": "OLLAMA_API_KEY",
-};
 
 /** A key variable (process env or .env) means api_key; otherwise the `type` of the provider's auth.json entry (never its values). */
 export function authType(
@@ -86,7 +84,7 @@ export function authType(
   opts: { env?: Record<string, string | undefined>; authFile?: string; envFile?: string } = {},
 ): RunRecord["authType"] {
   if (provider === "ollama-local") return "none";
-  const keyVar = KEY_VARS[provider];
+  const keyVar = PROVIDER_KEY_VARS[provider];
   const env = opts.env ?? process.env;
   const envFile = opts.envFile ?? join(ROOT, ".env");
   const fromFile = envFile && existsSync(envFile) ? parseEnv(readFileSync(envFile, "utf8")) : {};
@@ -260,7 +258,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     if (!signal?.aborted) {
       const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
       const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
-        cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+        cwd: inv.cwd, env: piProcessEnv(inv), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
       });
       child.stdin?.on("error", () => {});
       child.stdin?.end();

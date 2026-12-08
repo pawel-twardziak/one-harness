@@ -24,6 +24,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { killTree, killTagged, decodeOutput, procTag, PROC_TAG_VAR } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
+import { withoutProviderKeys } from "../core/provider-keys.js";
 
 export const PYTHON_DESCRIPTION =
   "Execute Python code at the project root directory. Each call runs in a fresh Python process; variables and imports do not persist between calls, files do. Returns stdout, stderr and the exit code.";
@@ -54,7 +55,8 @@ export async function runPython(code: string, cfg: RunConfig, signal?: AbortSign
   try {
     const child = spawn("python", [script], {
       cwd: cfg.workspaceDir,
-      env: { ...process.env, [PROC_TAG_VAR]: procTag(), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+      // Provider API keys never reach the model's code.
+      env: { ...withoutProviderKeys(process.env), [PROC_TAG_VAR]: procTag(), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",

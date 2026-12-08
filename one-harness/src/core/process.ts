@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
+import { withoutProviderKeys } from "./provider-keys.js";
 
 // Git\usr\bin\bash.exe, not Git\bin\bash.exe: the latter is a launcher that detaches the real
 // bash from its parent, so descendants cannot be found for killTree.
@@ -39,7 +40,8 @@ export function spawnShell(
     cwd: opts.cwd,
     // The run's process tag (killTagged) unless the caller sets one; the command variable is set last so the
     // caller's env cannot replace or drop it.
-    env: { ...process.env, ...(opts.env?.[PROC_TAG_VAR] ? {} : { [PROC_TAG_VAR]: procTag() }), ...opts.env, [COMMAND_VAR]: cmd },
+    // Provider API keys never reach the model's shell.
+    env: { ...withoutProviderKeys({ ...process.env, ...(opts.env?.[PROC_TAG_VAR] ? {} : { [PROC_TAG_VAR]: procTag() }), ...opts.env }), [COMMAND_VAR]: cmd },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     detached: process.platform !== "win32",

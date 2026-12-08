@@ -10,11 +10,26 @@ import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { toShellPath } from "../core/paths.js";
 import { PROC_TAG_VAR } from "../core/process.js";
+import { PROVIDER_KEY_VARS, withoutProviderKeys } from "../core/provider-keys.js";
 import type { RunConfig } from "../core/run-config.js";
 import { BUILTIN_TOOLS, MODULES, type ModuleName } from "../variants/schema.js";
 import { assemblePrompt } from "../variants/prompt.js";
 
-export interface PiInvocation { command: string; args: string[]; env: Record<string, string>; cwd: string }
+/**
+ * `env` is added to the inherited environment; `keepKey` is the one provider key variable Pi may see (the run's
+ * provider's), all others are removed (piProcessEnv).
+ */
+export interface PiInvocation { command: string; args: string[]; env: Record<string, string>; cwd: string; keepKey?: string }
+
+/**
+ * The complete environment for Pi: the given base (default: this process's) and the invocation's variables, with only
+ * the run's provider key. Pi reads provider keys from its environment at request time and its built-in bash tool
+ * passes its whole environment to the model's commands, so a key Pi gets is visible to pi-default, bash-only and the
+ * find_code_context subagent; the other keys are not passed at all.
+ */
+export function piProcessEnv(inv: PiInvocation, base: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  return withoutProviderKeys({ ...base, ...inv.env }, inv.keepKey);
+}
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -108,12 +123,14 @@ export function buildPiInvocation(
   }
 
   args.push(userMessage);
+  const keepKey = PROVIDER_KEY_VARS[cfg.model.provider];
   return {
     command: process.execPath,
     args,
+    keepKey,
     // The process tag (default: the run id) is inherited by everything Pi starts, so the run's processes can be found
     // and killed at its end (killTagged).
-    env: { ...loadEnv(opts.envFile ?? join(ROOT, ".env")), ONE_HARNESS_RUN_CONFIG: configFile, [PROC_TAG_VAR]: opts.procTag ?? cfg.runId },
+    env: { ...withoutProviderKeys(loadEnv(opts.envFile ?? join(ROOT, ".env")), keepKey), ONE_HARNESS_RUN_CONFIG: configFile, [PROC_TAG_VAR]: opts.procTag ?? cfg.runId },
     cwd: cfg.workspaceDir,
   };
 }

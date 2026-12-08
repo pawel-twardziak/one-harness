@@ -228,6 +228,27 @@ describe("process cleanup at run end (Finding 2)", () => {
   }, 30_000);
 });
 
+describe("provider keys (Finding 11)", () => {
+  it("the check command does not see provider keys, and the fake Pi of a local model gets none", async () => {
+    const d = tmp();
+    mkdirSync(join(d, "keys"), { recursive: true });
+    writeFileSync(join(d, "keys", "task.yaml"), 'prompt: do it\ncheck: test -z "$OPENAI_API_KEY$ANTHROPIC_API_KEY"\n');
+    process.env.OPENAI_API_KEY = "sk-test-openai";
+    process.env.ANTHROPIC_API_KEY = "sk-test-anthropic";
+    try {
+      let seen: NodeJS.ProcessEnv | undefined;
+      const capture = ((cmd: string, args: string[], o: any) => { seen = o.env; return fakeSpawn({ lines: [] })(cmd, args, o); }) as unknown as typeof spawn;
+      const r = await executeRun(spec({ task: "keys" }), { runsDir: tmp(), tasksDir: d, spawn: capture });
+      expect(r.check.passed).toBe(true);
+      expect(seen?.OPENAI_API_KEY).toBeUndefined();
+      expect(seen?.ANTHROPIC_API_KEY).toBeUndefined();
+    } finally {
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.ANTHROPIC_API_KEY;
+    }
+  }, 30_000);
+});
+
 describe("upfront validation (Finding 6)", () => {
   const models = () => new Set(["ollama-local/gemma4:12b", "ollama-local/gemma4:26b"]);
   const scenario = (body: string) => { const d = tmp(); const f = join(d, "s.yaml"); writeFileSync(f, body); return { dir: d, file: f }; };

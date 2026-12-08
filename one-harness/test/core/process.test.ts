@@ -161,3 +161,22 @@ describe("killTree when a helper never returns (Finding 7)", () => {
     }
   }, 30_000);
 });
+
+describe("provider keys do not reach the model's shells (Finding 11)", () => {
+  it("spawnShell drops the provider key variables from the inherited and the given environment", async () => {
+    process.env.OPENAI_API_KEY = "sk-test-openai";
+    process.env.OLLAMA_API_KEY = "sk-test-ollama";
+    try {
+      const child = spawnShell("env | grep -E '^(OPENAI|ANTHROPIC|GEMINI|XAI|OLLAMA)_API_KEY=' | wc -l; echo \"[$OPENAI_API_KEY$ANTHROPIC_API_KEY]\"", {
+        cwd: process.cwd(), env: { ANTHROPIC_API_KEY: "sk-test-anthropic", OH_T_KEEP: "kept" },
+      });
+      const out: Buffer[] = [];
+      child.stdout!.on("data", (c) => out.push(c));
+      await new Promise((r) => child.on("close", r));
+      expect(decodeOutput(Buffer.concat(out)).trim().split("\n")).toEqual(["0", "[]"]);
+    } finally {
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.OLLAMA_API_KEY;
+    }
+  });
+});

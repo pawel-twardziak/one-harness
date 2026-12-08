@@ -104,3 +104,17 @@ describe("python tool", () => {
     } finally { delete process.env.ONE_HARNESS_RUN_CONFIG; }
   });
 });
+
+describe("provider keys (Finding 11)", () => {
+  it("the model's Python does not see the provider key variables", async () => {
+    process.env.OPENAI_API_KEY = "sk-test-openai";
+    process.env.GEMINI_API_KEY = "sk-test-gemini";
+    try {
+      const out = await runPython("import os\nprint(sorted(k for k in os.environ if k.upper() in ('OPENAI_API_KEY','ANTHROPIC_API_KEY','GEMINI_API_KEY','XAI_API_KEY','OLLAMA_API_KEY')))", cfg);
+      expect(out).toBe(`${P}stdout:\n[]\n\nexit_code: 0`);
+    } finally {
+      delete process.env.OPENAI_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+    }
+  });
+});

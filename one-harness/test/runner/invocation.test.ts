@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPiInvocation, writeRunConfig, workdirFor } from "../../src/runner/invocation.js";
+import { buildPiInvocation, piProcessEnv, writeRunConfig, workdirFor } from "../../src/runner/invocation.js";
 import { applyOverrides, loadVariant } from "../../src/variants/load.js";
 import { toShellPath } from "../../src/core/paths.js";
 import type { RunConfig } from "../../src/core/run-config.js";
@@ -128,6 +128,28 @@ describe("buildPiInvocation", () => {
       expect("OH_T_EMPTY" in env).toBe(false);
     } finally {
       delete process.env.OH_T_B;
+    }
+  });
+});
+
+describe("provider keys for Pi (Finding 11)", () => {
+  const keys = ["OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "XAI_API_KEY", "OLLAMA_API_KEY"];
+  const withModel = (provider: string) => ({ ...cfg("bash-only"), model: { provider, id: "m" } });
+  it("Pi gets only the key of the run's provider (from .env or the process), nothing for a local model", () => {
+    const envFile = join(base, ".env");
+    writeFileSync(envFile, "OPENAI_API_KEY=from-file-openai\nANTHROPIC_API_KEY=from-file-anthropic\nOH_T_OTHER=kept\n");
+    process.env.XAI_API_KEY = "from-proc-xai";
+    try {
+      const a = piProcessEnv(buildPiInvocation(withModel("anthropic"), "x", { envFile }));
+      expect(keys.filter((k) => a[k])).toEqual(["ANTHROPIC_API_KEY"]);
+      expect(a.ANTHROPIC_API_KEY).toBe("from-file-anthropic");
+      expect(a.OH_T_OTHER).toBe("kept");
+      const x = piProcessEnv(buildPiInvocation(withModel("xai"), "x", { envFile }));
+      expect(keys.filter((k) => x[k])).toEqual(["XAI_API_KEY"]);
+      const l = piProcessEnv(buildPiInvocation(withModel("ollama-local"), "x", { envFile }));
+      expect(keys.filter((k) => l[k])).toEqual([]);
+    } finally {
+      delete process.env.XAI_API_KEY;
     }
   });
 });
