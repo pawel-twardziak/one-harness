@@ -1,0 +1,145 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { computeMetrics, parseJsonl } from "../../src/runner/events.js";
+
+const fixture = (n: string) => parseJsonl(readFileSync(join(import.meta.dirname, "../fixtures", n)));
+const emptyDirs = () => {
+  const d = mkdtempSync(join(tmpdir(), "oh-metrics-"));
+  return { artifactsDir: d, ctxDir: d };
+};
+
+describe("parseJsonl", () => {
+  it("splits on LF only, strips CR, keeps U+2028 inside a string, drops an incomplete last record", () => {
+    const buf = Buffer.from('{"a":1}\r\n{"s":"x\u2028y"}\n{"b":2', "utf8");
+    expect(parseJsonl(buf)).toEqual([{ a: 1 }, { s: "x\u2028y" }]);
+  });
+  it("keeps a final record that has its terminating newline and skips blank lines", () => {
+    expect(parseJsonl(Buffer.from('{"a":1}\n\n{"b":2}\n'))).toEqual([{ a: 1 }, { b: 2 }]);
+  });
+});
+
+describe("computeMetrics on a recorded run with three bash calls (events-bash-x3.jsonl, Pi 1.8.0, gemma4:12b)", () => {
+  const m = computeMetrics(fixture("events-bash-x3.jsonl"), emptyDirs());
+  it("counts turns and tool calls", () => {
+    // 4 assistant message_end events (3 with stopReason toolUse + 1 stop)
+    expect(m.modelCalls).toBe(4);
+    // 3 tool_execution_end events, all bash
+    expect(m.toolCalls).toBe(3);
+    expect(m.toolCallsByName).toEqual({ bash: 3 });
+    expect(m.bashCalls).toBe(3);
+    // commands: "echo one", "echo two", "echo three" = 1 each
+    expect(m.shellCommands).toBe(3);
+  });
+  it("sums tokens from message_end usage", () => {
+    // input 705+802+828+31; output 81+15+15+3; cacheRead 0+0+0+823; totalTokens 786+817+843+857
+    expect(m.inputTokens).toBe(2366);
+    expect(m.outputTokens).toBe(114);
+    expect(m.cacheReadTokens).toBe(823);
+    expect(m.cacheWriteTokens).toBe(0);
+    expect(m.totalTokens).toBe(3303);
+    expect(m.costUsd).toBe(0);
+    // per call input+cacheRead+cacheWrite: 705, 802, 828, 31+823=854
+    expect(m.maxContextTokens).toBe(854);
+    // tool_execution_end durationMs 95 + 92 + 78
+    expect(m.toolTimeMs).toBe(265);
+  });
+  it("has no subagent usage or context edits when the files are missing", () => {
+    expect(m.subagent).toEqual({ tokens: 0, costUsd: 0 });
+    expect(m.contextEdits).toBe(0);
+    expect(m.contextEditSizes).toEqual([]);
+  });
+});
+
+describe("computeMetrics on a run with one chained bash command (events-bash-chained.jsonl)", () => {
+  const m = computeMetrics(fixture("events-bash-chained.jsonl"), emptyDirs());
+  it("counts shell commands inside one bash call", () => {
+    // command: cd /tmp && echo a | wc -c; echo 'x;y' || true  -> cd, echo a, wc -c, echo 'x;y', true = 5
+    expect(m.bashCalls).toBe(1);
+    expect(m.shellCommands).toBe(5);
+    expect(m.modelCalls).toBe(2);
+    expect(m.toolCalls).toBe(1);
+    // input 707+816; output 89+3; totalTokens 796+819; max context 816; tool time 216
+    expect(m.inputTokens).toBe(1523);
+    expect(m.outputTokens).toBe(92);
+    expect(m.totalTokens).toBe(1615);
+    expect(m.maxContextTokens).toBe(816);
+    expect(m.toolTimeMs).toBe(216);
+  });
+});
+
+const usage = (input: number, output: number, cost: number, cacheRead = 0, cacheWrite = 0) => ({
+  input, output, cacheRead, cacheWrite, totalTokens: input + output + cacheRead + cacheWrite, cost: { total: cost, totalFromProvider: false },
+});
+const asst = (u: object) => ({ role: "assistant", content: [], usage: u });
+
+describe("computeMetrics synthetic cases", () => {
+  it("takes cost from message_end, not from cumulative message_update", () => {
+    const events = [
+      { type: "message_start", message: { role: "assistant" } },
+      { type: "message_update", usage: usage(10, 1, 0.01) },
+      { type: "message_update", usage: usage(10, 5, 0.02) },
+      { type: "message_end", message: asst(usage(10, 7, 0.03)) },
+      { type: "message_start", message: { role: "assistant" } },
+      { type: "message_update", usage: usage(20, 2, 0.04) },
+      { type: "message_end", message: asst(usage(20, 3, 0.05, 5, 2)) },
+    ];
+    const m = computeMetrics(events, emptyDirs());
+    expect(m.costUsd).toBeCloseTo(0.08, 10); // 0.03 + 0.05
+    expect(m.modelCalls).toBe(2);
+    expect(m.inputTokens).toBe(30);
+    expect(m.outputTokens).toBe(10);
+    expect(m.cacheReadTokens).toBe(5);
+    expect(m.cacheWriteTokens).toBe(2);
+    expect(m.maxContextTokens).toBe(27); // 20+5+2
+  });
+
+  it("counts an interrupted assistant message from its last message_update usage", () => {
+    const events = [
+      { type: "message_start", message: { role: "assistant" } },
+      { type: "message_update", usage: usage(10, 4, 0.02) },
+    ];
+    const m = computeMetrics(events, emptyDirs());
+    expect(m.modelCalls).toBe(1);
+    expect(m.outputTokens).toBe(4);
+    expect(m.costUsd).toBeCloseTo(0.02, 10);
+  });
+
+  it("counts shell commands and bashCalls only for bash tool calls", () => {
+    const ev = (id: string, name: string, args: object) => [
+      { type: "tool_execution_start", toolCallId: id, toolName: name, args },
+      { type: "tool_execution_end", toolCallId: id, toolName: name, durationMs: 1, isError: false, result: {} },
+    ];
+    const events = [
+      ...ev("1", "bash", { command: "a && b" }),
+      ...ev("2", "view_media", { command: "x && y && z" }),
+      ...ev("3", "bash", {}),
+    ];
+    const m = computeMetrics(events, emptyDirs());
+    expect(m.toolCalls).toBe(3);
+    expect(m.toolCallsByName).toEqual({ bash: 2, view_media: 1 });
+    expect(m.bashCalls).toBe(2);
+    expect(m.shellCommands).toBe(2);
+  });
+
+  it("reads subagent usage and context edits from the files, skipping bad lines", () => {
+    const artifactsDir = mkdtempSync(join(tmpdir(), "oh-art-"));
+    const ctxDir = mkdtempSync(join(tmpdir(), "oh-ctx-"));
+    mkdirSync(artifactsDir, { recursive: true });
+    writeFileSync(join(artifactsDir, "subagent-usage.jsonl"), '{"tokens":100,"costUsd":0.5}\nnot json\n{"tokens":50,"costUsd":0.25}\n');
+    writeFileSync(
+      join(ctxDir, "edits.jsonl"),
+      '{"turn":3,"itemsBefore":10,"itemsAfter":4,"bytesBefore":9000,"bytesAfter":3000,"tokensBefore":2000,"tokensAfterEst":700}\n' +
+        '{"turn":6,"itemsBefore":8,"itemsAfter":3,"bytesBefore":8000,"bytesAfter":2000,"tokensBefore":1800,"tokensAfterEst":500}\n',
+    );
+    const m = computeMetrics([], { artifactsDir, ctxDir });
+    expect(m.subagent).toEqual({ tokens: 150, costUsd: 0.75 });
+    expect(m.contextEdits).toBe(2);
+    expect(m.contextEditSizes).toEqual([{ before: 2000, after: 700 }, { before: 1800, after: 500 }]);
+  });
+
+  it("ignores non-object events", () => {
+    expect(computeMetrics([null, 5, "x", {}], emptyDirs()).modelCalls).toBe(0);
+  });
+});
