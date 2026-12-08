@@ -38,7 +38,7 @@ describe("Pi 1.8.0 extension API probe", () => {
   const events = (res.stdout ?? "").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const logLines = readFileSync(join(dir, "probe.log"), "utf8").split("\n").filter(Boolean);
 
-  it("runs with -e despite --no-extensions and replaces built-in bash", () => {
+  it("loads -e despite --no-extensions and a registered bash tool is called and executed", () => {
     expect(res.status, res.stderr).toBe(0);
     const end = events.find((e) => e.type === "tool_execution_end" && e.toolName === "bash");
     expect(end, `probe dir: ${dir}`).toBeDefined();
