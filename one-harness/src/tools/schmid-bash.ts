@@ -1,0 +1,96 @@
+// Source: Philipp Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU), slide 11.
+// Tool description and parameter names are verbatim from the slide; the rest is our implementation (MIT).
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+import { spawnShell, decodeOutput } from "../core/process.js";
+import { truncateHeadTailLines, saveFullOutput } from "../core/truncate.js";
+import { loadRunConfig, type RunConfig } from "../core/run-config.js";
+import { toShellPath } from "../core/paths.js";
+
+export const DESCRIPTION =
+  "Run a command in the current workspace. Each call is a clean subshell starting in the working directory. A command still running after 120 seconds moves to the background and keeps running: the call returns its pid and log path. Inspect the log with tail, stop it with kill. Output keeps 400 head and 400 tail lines, the full output is saved as a file.";
+
+const DEFAULT_ASYNC_MS = 120000;
+
+export interface SchmidResult {
+  text: string;
+  isError?: boolean;
+  backgrounded?: { pid: number; log: string };
+}
+
+export async function runSchmidBash(
+  p: { command: string; description: string; async_after_ms?: number },
+  cfg: RunConfig,
+): Promise<SchmidResult> {
+  const err = (m: string): SchmidResult => ({ text: `Error: ${m}`, isError: true });
+  if (!p || typeof p.command !== "string" || !p.command) return err("missing required parameter 'command' (string).");
+  if (typeof p.description !== "string" || !p.description) return err("missing required parameter 'description' (string). The command was not run.");
+  const after = p.async_after_ms ?? DEFAULT_ASYNC_MS;
+  if (typeof after !== "number" || !Number.isInteger(after) || after < 0) return err("'async_after_ms' must be a non-negative integer. The command was not run.");
+
+  const bgDir = join(cfg.artifactsDir, "bg");
+  mkdirSync(bgDir, { recursive: true });
+  const id = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const logFile = join(bgDir, `${id}.log`);
+  const pidFile = join(bgDir, `${id}.pid`);
+  writeFileSync(logFile, "");
+
+  // `$$` is the shell's own (msys) pid, the one `kill` inside Git Bash understands.
+  const child = spawnShell(`echo $$ > '${toShellPath(pidFile)}'\n${p.command}`, { cwd: cfg.workspaceDir });
+  const chunks: Buffer[] = [];
+  const onData = (c: Buffer) => { chunks.push(c); try { appendFileSync(logFile, c); } catch { /* log is best effort */ } };
+  child.stdout!.on("data", onData);
+  child.stderr!.on("data", onData);
+
+  const outcome = await new Promise<{ code: number | null } | "timeout">((resolve) => {
+    const timer = setTimeout(() => resolve("timeout"), after);
+    child.once("close", (code) => { clearTimeout(timer); resolve({ code }); });
+    child.once("error", () => { clearTimeout(timer); resolve({ code: -1 }); });
+  });
+
+  if (outcome === "timeout") {
+    let pid = child.pid ?? 0;
+    try { const n = Number(readFileSync(pidFile, "utf8").trim()); if (n > 0) pid = n; } catch { /* keep the Windows pid */ }
+    const log = toShellPath(logFile);
+    return {
+      text: `Command still running after ${after} ms; moved to the background. pid: ${pid}, log: ${log}`,
+      backgrounded: { pid, log },
+    };
+  }
+
+  const full = decodeOutput(Buffer.concat(chunks));
+  const nl = full.endsWith("\n");
+  const body = nl ? full.slice(0, -1) : full;
+  let text = full;
+  if (body.split("\n").length > 800) {
+    const file = toShellPath(saveFullOutput(join(cfg.artifactsDir, "outputs"), "bash", full));
+    text = truncateHeadTailLines(body, 400, 400, file) + (nl ? "\n" : "");
+  }
+  if (outcome.code !== 0) text += `${text && !text.endsWith("\n") ? "\n" : ""}[exit code: ${outcome.code}]`;
+  return { text };
+}
+
+export function createSchmidBashTool() {
+  return {
+    name: "bash",
+    label: "bash",
+    description: DESCRIPTION,
+    parameters: Type.Object({
+      command: Type.String({ description: "the command to run" }),
+      description: Type.String({ description: "short summary" }),
+      async_after_ms: Type.Optional(Type.Integer({ description: "default 120000", default: DEFAULT_ASYNC_MS })),
+    }),
+    async execute(_id: string, params: any) {
+      const r = await runSchmidBash(params, loadRunConfig());
+      if (r.isError) throw new Error(r.text);
+      return { content: [{ type: "text" as const, text: r.text }], details: r.backgrounded ?? {} };
+    },
+  };
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.registerTool(createSchmidBashTool() as any);
+}

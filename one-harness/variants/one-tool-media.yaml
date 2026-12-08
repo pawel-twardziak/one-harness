@@ -2,4 +2,5 @@ extends: one-tool
 source: Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU), slides 11 and 16
 deviations:
   - "Schmid did not publish the view_media schema, so the parameter name (path) and the tool description are ours."
+  - "view_media returns an image (PNG, JPEG, GIF or WebP) as an image content part; other formats and unreadable paths return an error text that is ours."
 tools: [schmid-bash, view-media]
