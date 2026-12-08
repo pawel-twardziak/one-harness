@@ -27,6 +27,11 @@ export function parseJsonl(buf: Buffer): unknown[] {
   return out;
 }
 
+/**
+ * totalTokens and costUsd include subagent usage (it is also reported separately in `subagent`).
+ * The input/output/cache breakdown and maxContextTokens are parent-only: subagent-usage.jsonl holds
+ * a single `tokens` figure per record.
+ */
 export interface RunMetrics {
   modelCalls: number;
   toolCalls: number;
@@ -125,6 +130,8 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
     m.subagent.tokens += num(r.tokens);
     m.subagent.costUsd += num(r.costUsd);
   }
+  m.totalTokens += m.subagent.tokens;
+  m.costUsd += m.subagent.costUsd;
   for (const r of readJsonlFile(join(dirs.ctxDir, "edits.jsonl"))) {
     m.contextEdits++;
     m.contextEditSizes.push({ before: num(r.tokensBefore), after: num(r.tokensAfterEst) });

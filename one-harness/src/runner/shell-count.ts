@@ -1,6 +1,11 @@
-// Approximate count of shell commands in one bash invocation: split on `&&`, `||`, `;`, `|` and
-// newlines outside quotes and outside heredoc bodies. A heredoc counts as part of its command.
-
+/**
+ * Approximate count of shell commands in one bash invocation: split on `&&`, `||`, `;`, `|` and
+ * newlines outside quotes and outside heredoc bodies. A heredoc counts as part of its command.
+ *
+ * Known limitations: a single `&` (background) does not split; `|&`, `$(...)`, backticks, subshells
+ * `( ... )`, brace groups and `case` / `;;` constructs are not parsed (commands inside `$(...)` are not
+ * counted separately).
+ */
 export function countShellCommands(cmd: string): number {
   let count = 0;
   let hasContent = false;

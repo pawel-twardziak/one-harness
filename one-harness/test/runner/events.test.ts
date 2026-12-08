@@ -135,8 +135,22 @@ describe("computeMetrics synthetic cases", () => {
     );
     const m = computeMetrics([], { artifactsDir, ctxDir });
     expect(m.subagent).toEqual({ tokens: 150, costUsd: 0.75 });
+    expect(m.totalTokens).toBe(150); // no parent events: totals are the subagent usage alone
+    expect(m.costUsd).toBeCloseTo(0.75, 10);
     expect(m.contextEdits).toBe(2);
     expect(m.contextEditSizes).toEqual([{ before: 2000, after: 700 }, { before: 1800, after: 500 }]);
+  });
+
+  it("adds subagent usage to totals but keeps the input/output breakdown parent-only", () => {
+    const artifactsDir = mkdtempSync(join(tmpdir(), "oh-art-"));
+    writeFileSync(join(artifactsDir, "subagent-usage.jsonl"), '{"tokens":1000,"costUsd":0.5}' + String.fromCharCode(10));
+    const events = [{ type: "message_end", message: asst(usage(10, 5, 0.25)) }];
+    const m = computeMetrics(events, { artifactsDir, ctxDir: artifactsDir });
+    expect(m.totalTokens).toBe(1015); // parent 10+5, plus subagent 1000
+    expect(m.costUsd).toBeCloseTo(0.75, 10); // 0.25 + 0.5
+    expect(m.inputTokens).toBe(10);
+    expect(m.outputTokens).toBe(5);
+    expect(m.subagent).toEqual({ tokens: 1000, costUsd: 0.5 });
   });
 
   it("ignores non-object events", () => {
