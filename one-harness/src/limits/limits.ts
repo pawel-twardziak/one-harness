@@ -52,6 +52,9 @@ export default function (pi: ExtensionAPI) {
     const message = event.message as { role?: string; usage?: { cost?: { total?: number } } };
     if (message.role === "assistant") state.costUsd += message.usage?.cost?.total ?? 0;
     state.elapsedMin = (Date.now() - start) / 60000;
+    // Only a turn that produced tool results leads to another model call. The final reply (no tool call)
+    // ends the run anyway, so a run that finishes exactly at a limit is completed, not cut off.
+    if (!(event.toolResults?.length > 0)) return;
     const hit = checkLimits(state, limits);
     if (hit) trip(hit, () => ctx.abort());
   });
