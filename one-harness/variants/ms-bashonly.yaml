@@ -1,0 +1,21 @@
+source: Microsoft tool-architecture study, BashOnly variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, agent_src/trae-agent, run_tool_*_bashonly_med_temp.sh)
+deviations:
+  - "No task_done tool: the run ends when the model replies without a tool call, so the last sentence of the prompt (call the task_done tool) is replaced with 'you should reply without calling a tool to finish the task.'"
+  - "The Trae completion check for an empty patch (must_patch, 'ERROR! Your Patch is empty...') is not reproduced."
+  - "Provider default sampling instead of the original temperature 0.7 and max_tokens 4096."
+  - "max_steps 200 becomes limits.maxTurns 200, enforced by the limits extension."
+  - "The prompt (sys_prompt_wo_other_tools.txt) is copied verbatim, including the issue-fixing requirements and the literal triple-quote lines of the source file, and replaces Pi's system prompt; tasks should keep in mind that ms-* variants are tuned for fixing issues."
+  - "The first message uses the Trae template ([Project root path] / [Problem statement]); the path is the task's workspace in Git Bash form, and the task text stands in for the issue text."
+  - "Models are called through Pi's provider APIs instead of the original OpenAI-compatible chat-completions client."
+  - "trae-bash passes a minimal environment needed by Git Bash instead of the original empty env (env={})."
+  - "The 10000-character cap on tool results, done in the original agent loop (agent/base.py), is done by the trae-bash and atomic tools themselves."
+tools: [trae-bash]
+prompt: ms-trae-bashonly.md
+context: {mode: pi, compaction: true}
+limits: {maxTurns: 200}
+user_template: |
+  [Project root path]:
+  {workdir}
+
+  [Problem statement]: We're currently solving the following issue within our repository. Here's the issue text:
+  {task}

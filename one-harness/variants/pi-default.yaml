@@ -1,0 +1,5 @@
+source: Pi 1.8.0 (@earendil-works/pi-coding-agent) default configuration with the read, bash, edit and write tools
+deviations: []
+tools: [read, bash, edit, write]
+prompt: pi-default
+context: {mode: pi, compaction: true}

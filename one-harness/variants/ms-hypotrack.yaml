@@ -1,0 +1,7 @@
+extends: ms-bashonly
+source: Microsoft tool-architecture study, HypoTrack variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, run_tool_*_bash_hypo_med_temp.sh)
+deviations:
+  - "The prompt is sys_prompt_wo_other_tools.txt followed by a newline and sys_prompt_hypo_tracking.txt, as built in trae_agent.py; the completion sentence is changed as in all ms-* variants."
+  - "The hypotheses state is also written to the run directory for analysis; the model does not see that file."
+tools: [trae-bash, hypotheses-tracking]
+prompt: ms-trae-hypotracking.md

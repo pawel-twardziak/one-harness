@@ -1,0 +1,11 @@
+source: https://github.com/microsoft/FreeHand commit 67dfee3 (src/freehand/prompt.md, src/freehand/runtime/agent.py)
+deviations:
+  - "The editable context (transcript.json) holds messages in Pi's provider-independent message format, not in the native API format of the provider as in Freehand."
+  - "The image element the model adds to transcript.json ({image_part} in the prompt) is Pi's image content part, not the provider-native one."
+  - "Token counts and cost in the per-turn status line come from Pi's usage data; the context window part appears only when Pi knows the model's window."
+  - "The context mechanism is a Pi extension (context hook); on a rejected request after an edit it falls back to the last list accepted by the API and appends an error note."
+  - "Paths in the prompt and in bash are Git Bash style (/c/...) because the run is on native Windows."
+  - "Sampling settings are the provider defaults, not Freehand's."
+tools: [freehand-bash]
+prompt: freehand.md
+context: {mode: self-managed, compaction: false}

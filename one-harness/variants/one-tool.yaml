@@ -1,0 +1,7 @@
+source: Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU), slide 11
+deviations:
+  - "Pi's default system prompt is used because Schmid's prompt was never published (slide 13 gives only the total prompt and tool size of 574 tokens)."
+  - "Parameter descriptions of the bash tool are not published; the short ones from slide 11 ('the command to run', 'short summary') are used."
+tools: [schmid-bash]
+prompt: pi-default
+context: {mode: pi, compaction: true}

@@ -1,0 +1,20 @@
+source: Microsoft tool-architecture study, Python variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, agent_src/simple-agent, agent_configs/*-python-med-temp.yaml)
+deviations:
+  - "The original has the model write <python>...</python> blocks in its reply; Pi works only through tool calls, so this is a single python(code) tool. The prompt text about code blocks is changed to describe the tool."
+  - "No task_done tool and no <TASK_DONE> signal: the run ends when the model replies without a tool call; the Completion Signal section and the runtime-semantics paragraph of the prompt are changed accordingly."
+  - "Provider default sampling instead of the original temperature 0.7 and max_tokens 8192."
+  - "max_steps 200 becomes limits.maxTurns 200, enforced by the limits extension."
+  - "The prompt is system_prompt_python.txt plus the Python execution semantics paragraph, as built in simple_agent/agent.py (default task profile); it keeps the issue-fixing requirements and replaces Pi's system prompt, so tasks should keep in mind that ms-* variants are tuned for fixing issues."
+  - "The first message uses the Trae template ([Project root path] / [Problem statement]) for comparability with the other ms-* variants; the original passes the task text and appends the root path."
+  - "Code runs in the task workspace on the host, not in a Docker container; the tool's execution semantics (fresh process per call, timeout, result format) follow simple_agent/tools.py."
+  - "Models are called through Pi's provider APIs instead of the original OpenAI-compatible client."
+tools: [python]
+prompt: ms-python.md
+context: {mode: pi, compaction: true}
+limits: {maxTurns: 200}
+user_template: |
+  [Project root path]:
+  {workdir}
+
+  [Problem statement]: We're currently solving the following issue within our repository. Here's the issue text:
+  {task}

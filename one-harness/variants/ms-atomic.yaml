@@ -1,0 +1,5 @@
+extends: ms-bashonly
+source: Microsoft tool-architecture study, Atomic variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, run_tool_*_atomic_common_med_temp.sh)
+deviations:
+  - "The five atomic tools keep the original names, parameters and descriptions; their file paths and results use Git Bash style paths."
+tools: [trae-bash, atomic]

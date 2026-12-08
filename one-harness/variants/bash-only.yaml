@@ -1,0 +1,6 @@
+source: Schmid's bash-only demo in Pi (talk "I deleted 90 percent of my harness", YouTube AnUH-wLTizU)
+deviations:
+  - "Approximated by Pi's built-in bash tool as the only active tool, with Pi's default system prompt built for that tool set; the prompt used in the original demo is not published."
+tools: [bash]
+prompt: pi-default
+context: {mode: pi, compaction: true}

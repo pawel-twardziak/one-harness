@@ -1,0 +1,7 @@
+extends: ms-bashonly
+source: Microsoft tool-architecture study, NLSearch variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, run_tool_*_bash_search_med_temp.sh)
+deviations:
+  - "The find_code_context subagent runs as a child Pi process with the same model and thinking level as the main agent (the original used its own OpenAI Agents SDK loop); its prompt has /testbed replaced with the task's workspace path."
+  - "The subagent's tools are bash and the recording tools (record-context), ported from context_subagent_tools.py; the original ran them in a Docker container."
+  - "Subagent tokens and cost count toward the run total and are also reported separately."
+tools: [trae-bash, find-code-context]
