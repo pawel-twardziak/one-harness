@@ -5,12 +5,13 @@ import { randomUUID } from "node:crypto";
 /** Format of Freehand's truncate_middle. */
 export function truncateMiddle(text: string, limit: number, fullPath?: string): string {
   if (text.length <= limit) return text;
-  const half = Math.floor(limit / 2);
-  const omitted = text.length - 2 * half;
+  const head = Math.floor(limit / 2);
+  const tail = limit - head;
+  const omitted = text.length - limit;
   const note = fullPath
     ? `…[${omitted} chars truncated; full output: ${fullPath}]…`
     : `…[${omitted} chars truncated]…`;
-  return `${text.slice(0, half)}\n${note}\n${text.slice(text.length - half)}`;
+  return `${text.slice(0, head)}\n${note}\n${text.slice(text.length - tail)}`;
 }
 
 export function truncateHeadTailLines(text: string, head = 400, tail = 400, fullPath?: string): string {

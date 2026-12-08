@@ -14,6 +14,7 @@ describe("loadRunConfig", () => {
     expect(c.artifactsDir).toBe(join(process.cwd(), ".one-harness"));
     expect(c.ctxDir).toBe(c.artifactsDir);
     expect(c.limits).toEqual({});
+    expect(c.variant).toEqual({ name: "adhoc", source: "", deviations: [], tools: [], prompt: "pi-default", context: { mode: "pi" }, settings: {}, limits: {} });
   });
   it("reads the file from env", () => {
     const f = join(mkdtempSync(join(tmpdir(), "oh-")), "rc.json");

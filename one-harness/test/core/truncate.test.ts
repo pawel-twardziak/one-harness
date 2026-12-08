@@ -13,6 +13,9 @@ describe("truncateMiddle", () => {
   it("truncates without path", () => {
     expect(truncateMiddle("a".repeat(100), 10)).toBe("aaaaa\n…[90 chars truncated]…\naaaaa");
   });
+  it("odd limit keeps floor(l/2) head and rest as tail", () => {
+    expect(truncateMiddle("0123456789abcdefghij", 11)).toBe("01234\n…[9 chars truncated]…\nefghij");
+  });
   it("leaves short text", () => {
     expect(truncateMiddle("abc", 10)).toBe("abc");
   });

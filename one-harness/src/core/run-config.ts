@@ -11,6 +11,7 @@ export interface RunConfig {
   artifactsDir: string;
   ctxDir: string;
   variant: ResolvedVariant;
+  /** Empty strings mean "unset" (no runner). */
   model: { provider: string; id: string };
   thinking?: string;
   limits: Limits;
@@ -30,7 +31,7 @@ export function loadRunConfig(): RunConfig {
     workspaceDir: cwd,
     artifactsDir: dir,
     ctxDir: dir,
-    variant: undefined as unknown as ResolvedVariant,
+    variant: { name: "adhoc", source: "", deviations: [], tools: [], prompt: "pi-default", context: { mode: "pi" }, settings: {}, limits: {} },
     model: { provider: "", id: "" },
     limits: {},
     taskName: "",
