@@ -4,23 +4,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { loadRunConfig, type Limits } from "../core/run-config.js";
+import { DEFAULT_LIMITS, effectiveLimits } from "../variants/schema.js";
 
 export type LimitReason = "max_turns" | "max_cost" | "max_minutes";
 export interface LimitHit { reason: LimitReason; value: number }
 export interface LimitState { turns: number; costUsd: number; elapsedMin: number }
 
-/**
- * Defaults used when neither the variant nor the task/scenario sets a limit. Local models cost
- * nothing, so there is no cost cap; turns and wall time are the guard against runaway loops.
- */
-export const DEFAULT_LIMITS: Required<Pick<Limits, "maxTurns" | "maxMinutes">> = { maxTurns: 150, maxMinutes: 30 };
-
-/** Merges limit sources, later ones win; unset fields fall back to DEFAULT_LIMITS. */
-export function effectiveLimits(...sources: Limits[]): Limits {
-  const out: Limits = { ...DEFAULT_LIMITS };
-  for (const s of sources) for (const k of ["maxTurns", "maxCostUsd", "maxMinutes"] as const) if (s[k] !== undefined) out[k] = s[k];
-  return out;
-}
+export { DEFAULT_LIMITS, effectiveLimits };
 
 /** Pure check: the first exceeded limit (turns, then cost, then time), or null. A limit is hit when reached. */
 export function checkLimits(state: LimitState, limits: Limits): LimitHit | null {
@@ -32,8 +22,8 @@ export function checkLimits(state: LimitState, limits: Limits): LimitHit | null 
 
 export default function (pi: ExtensionAPI) {
   const cfg = loadRunConfig();
-  // cfg.limits is the runner's merge of variant, task and scenario limits (Task 6); defaults fill the gaps.
-  const limits = effectiveLimits(cfg.variant.limits, cfg.limits);
+  // cfg.limits is already the effective set (defaults < variant < task < overrides), computed by the runner.
+  const limits = cfg.limits;
   const state: LimitState = { turns: 0, costUsd: 0, elapsedMin: 0 };
   let start = Date.now();
   let tripped = false;

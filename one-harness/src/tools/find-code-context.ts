@@ -12,6 +12,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { killTree } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
+import { effectiveLimits } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl } from "../runner/events.js";
 import { buildPiInvocation, resolvePiEntry } from "../runner/invocation.js";
 import { renderSnippets, type ContextSpan } from "./record-context.js";
@@ -66,6 +67,7 @@ const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !
 export function subagentConfig(parent: RunConfig, n: number): RunConfig {
   const runDir = join(parent.artifactsDir, `subagent-${n}`);
   const limits = { maxTurns: SUBAGENT_MAX_TURNS };
+  // The child's limits extension uses cfg.limits as given: the step limit plus the default time limit.
   return {
     runId: `${parent.runId}-subagent-${n}`,
     runDir,
@@ -79,7 +81,7 @@ export function subagentConfig(parent: RunConfig, n: number): RunConfig {
     },
     model: parent.model,
     thinking: parent.thinking,
-    limits,
+    limits: effectiveLimits(limits),
     taskName: parent.taskName,
     piEntry: parent.piEntry || resolvePiEntry(),
   };

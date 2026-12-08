@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Limits, ResolvedVariant } from "../variants/schema.js";
+import { effectiveLimits, type Limits, type ResolvedVariant } from "../variants/schema.js";
 
 export type { Limits };
 
@@ -14,6 +14,7 @@ export interface RunConfig {
   /** Empty strings mean "unset" (no runner). */
   model: { provider: string; id: string };
   thinking?: string;
+  /** The effective limits (defaults < variant < task < scenario/CLI overrides), computed once by the runner. */
   limits: Limits;
   taskName: string;
   piEntry: string;
@@ -33,7 +34,7 @@ export function loadRunConfig(): RunConfig {
     ctxDir: dir,
     variant: { name: "adhoc", source: "", deviations: [], tools: [], prompt: "pi-default", context: { mode: "pi" }, settings: {}, limits: {} },
     model: { provider: "", id: "" },
-    limits: {},
+    limits: effectiveLimits(),
     taskName: "",
     piEntry: "",
   };

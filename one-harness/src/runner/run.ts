@@ -8,10 +8,9 @@ import { parseEnv } from "node:util";
 import { parse } from "yaml";
 import { decodeOutput, killTree, spawnShell } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
-import { effectiveLimits } from "../limits/limits.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
-import type { ContextSpec, Limits, ResolvedVariant } from "../variants/schema.js";
+import { effectiveLimits, type ContextSpec, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
 import { buildPiInvocation, resolvePiEntry, workdirFor } from "./invocation.js";
@@ -40,6 +39,8 @@ export interface RunRecord {
   piVersion: string;
   repoCommit: string;
   authType: "oauth" | "api_key" | "none";
+  /** Effective limits of the run: defaults < variant < task < scenario/CLI overrides. */
+  limits: Limits;
   endReason: EndReason;
   check: { passed: boolean | null; exitCode: number | null; output: string };
   durationMs: number;
@@ -137,7 +138,8 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   const index = opts.index ?? 1;
   const runsDir = opts.runsDir ?? RUNS_DIR;
   const task = loadTask(spec.task, opts.tasksDir);
-  const variant = applyOverrides(loadVariant(spec.variant), spec.overrides ?? {});
+  const base = loadVariant(spec.variant);
+  const variant = applyOverrides(base, spec.overrides ?? {});
   validateVariant(variant);
   const model = splitModel(spec.model);
 
@@ -150,7 +152,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     ctxDir: join(runDir, "ctx"),
     variant, model,
     thinking: spec.overrides?.thinking,
-    limits: effectiveLimits(task.limits ?? {}, spec.overrides?.limits ?? {}),
+    limits: effectiveLimits(base.limits, task.limits, spec.overrides?.limits),
     taskName: task.name,
     piEntry: resolvePiEntry(),
   };
@@ -201,7 +203,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
 
   const record: RunRecord = {
     runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),
-    authType: authType(model.provider), endReason, check, durationMs, metrics,
+    authType: authType(model.provider), limits: cfg.limits, endReason, check, durationMs, metrics,
   };
   writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
   appendResultRow(join(runsDir, "results.csv"), record);

@@ -1,4 +1,17 @@
 export interface Limits { maxTurns?: number; maxCostUsd?: number; maxMinutes?: number }
+
+/**
+ * Defaults used when neither the variant, the task nor the scenario sets a limit. Local models cost
+ * nothing, so there is no cost cap; turns and wall time are the guard against runaway loops.
+ */
+export const DEFAULT_LIMITS: Required<Pick<Limits, "maxTurns" | "maxMinutes">> = { maxTurns: 150, maxMinutes: 30 };
+
+/** Merges limit sources, later ones win; unset fields fall back to DEFAULT_LIMITS. */
+export function effectiveLimits(...sources: (Limits | undefined)[]): Limits {
+  const out: Limits = { ...DEFAULT_LIMITS };
+  for (const s of sources) for (const k of ["maxTurns", "maxCostUsd", "maxMinutes"] as const) if (s?.[k] !== undefined) out[k] = s[k];
+  return out;
+}
 export interface ContextSpec { mode: "pi" | "self-managed"; compaction?: boolean }
 export interface ResolvedVariant { name: string; source: string; deviations: string[]; tools: string[]; prompt: string; context: ContextSpec; settings: { thinking?: string }; limits: Limits; userTemplate?: string }
 

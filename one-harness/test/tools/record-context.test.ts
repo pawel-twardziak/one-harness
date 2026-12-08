@@ -218,7 +218,8 @@ describe("find_code_context", () => {
   it("subagentConfig: own dir under the parent's artifacts, step limit 50, parent settings", () => {
     const c = subagentConfig(parent(), 3);
     expect(c.runDir).toBe(join(dir, "run", "artifacts", "subagent-3"));
-    expect(c.limits).toEqual({ maxTurns: 50 });
+    expect(c.limits).toEqual({ maxTurns: 50, maxMinutes: 30 }); // the step limit plus the default time limit
+    expect(c.variant.limits).toEqual({ maxTurns: 50 });
     expect(c.variant.settings).toEqual({ thinking: "low" });
     expect(c.workspaceDir).toBe(parent().workspaceDir);
   });

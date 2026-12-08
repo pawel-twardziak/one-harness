@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -123,6 +123,39 @@ describe("executeRun", () => {
     const r = await executeRun(spec({ overrides: { thinking: "low", limits: { maxTurns: 1 } } }), { runsDir: tmp(), spawn: fakeSpawn({ lines: [] }) });
     expect(r.variant.settings.thinking).toBe("low");
     expect(r.variant.limits.maxTurns).toBe(1);
+  });
+
+  describe("effective limits: defaults < variant < task < overrides", () => {
+    const tasksDir = () => {
+      const d = tmp();
+      mkdirSync(join(d, "bare"), { recursive: true });
+      writeFileSync(join(d, "bare", "task.yaml"), "prompt: do it\n");
+      mkdirSync(join(d, "capped"), { recursive: true });
+      writeFileSync(join(d, "capped", "task.yaml"), "prompt: do it\nlimits: {maxTurns: 30}\n");
+      return d;
+    };
+    const cfgLimits = (runsDir: string, runId: string) =>
+      JSON.parse(readFileSync(join(runsDir, runId, "run-config.json"), "utf8")).limits;
+
+    it("an ms-* variant on a task without limits gets the variant's maxTurns 200 and the default time limit", async () => {
+      const runsDir = tmp();
+      const r = await executeRun(spec({ variant: "ms-bashonly", task: "bare" }), { runsDir, tasksDir: tasksDir(), spawn: fakeSpawn({ lines: [] }) });
+      expect(r.limits).toEqual({ maxTurns: 200, maxMinutes: 30 });
+      expect(cfgLimits(runsDir, r.runId)).toEqual({ maxTurns: 200, maxMinutes: 30 });
+      expect(JSON.parse(readFileSync(join(runsDir, r.runId, "record.json"), "utf8")).limits).toEqual({ maxTurns: 200, maxMinutes: 30 });
+    });
+    it("task limits beat the variant's, overrides beat the task's", async () => {
+      const d = tasksDir();
+      const a = await executeRun(spec({ variant: "ms-bashonly", task: "capped" }), { runsDir: tmp(), tasksDir: d, spawn: fakeSpawn({ lines: [] }) });
+      expect(a.limits).toEqual({ maxTurns: 30, maxMinutes: 30 });
+      const b = await executeRun(spec({ variant: "ms-bashonly", task: "capped", overrides: { limits: { maxTurns: 7, maxCostUsd: 1 } } }),
+        { runsDir: tmp(), tasksDir: d, spawn: fakeSpawn({ lines: [] }) });
+      expect(b.limits).toEqual({ maxTurns: 7, maxMinutes: 30, maxCostUsd: 1 });
+    });
+    it("a variant without limits on a task without limits gets the defaults", async () => {
+      const r = await executeRun(spec({ variant: "bash-only", task: "bare" }), { runsDir: tmp(), tasksDir: tasksDir(), spawn: fakeSpawn({ lines: [] }) });
+      expect(r.limits).toEqual({ maxTurns: 150, maxMinutes: 30 });
+    });
   });
 
   it("abort mid-run: the process is killed, endReason aborted, matrix stops, CSV stays valid (Review Focus 5)", async () => {
