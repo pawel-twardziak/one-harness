@@ -1,0 +1,4 @@
+variants: [pi-default, bash-only, freehand, ms-atomic, ms-bashonly, ms-hypotrack, ms-nlsearch, ms-python, ms-scratchpad, one-tool, one-tool-media]
+models: [ollama-local/gemma4:12b]
+tasks: [smoke]
+repeats: 1

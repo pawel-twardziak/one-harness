@@ -1,0 +1,5 @@
+# anthropic/claude-sonnet-5: from `pi --list-models anthropic` (Pi 1.8.0), reached through the OAuth login.
+variants: [bash-only, freehand]
+models: [ollama-local/gemma4:12b, anthropic/claude-sonnet-5]
+tasks: [smoke]
+repeats: 1

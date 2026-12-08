@@ -1,0 +1,199 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { appendResultRow, CSV_COLUMNS } from "../../src/runner/results.js";
+import { authType, executeRun, loadTask, safeId, type RunSpec } from "../../src/runner/run.js";
+import { runMatrix } from "../../src/runner/matrix.js";
+
+const FIXTURE = join(import.meta.dirname, "../fixtures/events-bash-x3.jsonl");
+const fixtureLines = readFileSync(FIXTURE, "utf8").split("\n").filter(Boolean);
+
+interface FakeOpts { lines?: string[]; exitCode?: number; hang?: boolean; limit?: { reason: string; value: number }; writeSum?: boolean; pidFile?: string }
+
+/** A stand-in for spawn(): ignores Pi's command line and runs a Node child that prints recorded JSONL. */
+function fakeSpawn(o: FakeOpts): typeof spawn {
+  const linesFile = join(mkdtempSync(join(tmpdir(), "oh-fake-")), "lines.jsonl");
+  writeFileSync(linesFile, (o.lines ?? []).join("\n") + "\n");
+  const { lines: _l, ...rest } = o;
+  const script = `
+    const fs = require("fs"), path = require("path");
+    const o = ${JSON.stringify(rest)};
+    const cfg = JSON.parse(fs.readFileSync(process.env.ONE_HARNESS_RUN_CONFIG, "utf8"));
+    if (o.pidFile) fs.writeFileSync(o.pidFile, String(process.pid));
+    if (o.writeSum) fs.writeFileSync(path.join(process.cwd(), "sum.txt"), "100\\n");
+    if (o.limit) { fs.mkdirSync(cfg.artifactsDir, { recursive: true }); fs.writeFileSync(path.join(cfg.artifactsDir, "limit.json"), JSON.stringify(o.limit)); }
+    process.stdout.write(fs.readFileSync(${JSON.stringify(linesFile)}));
+    if (o.hang) setInterval(() => {}, 1000); else process.exit(o.exitCode || 0);
+  `;
+  return ((_cmd: string, _args: string[], opts: any) =>
+    spawn(process.execPath, ["-e", script], { ...opts, stdio: ["pipe", "pipe", "pipe"] })) as unknown as typeof spawn;
+}
+
+const tmp = () => mkdtempSync(join(tmpdir(), "oh-run-"));
+const spec = (over: Partial<RunSpec> = {}): RunSpec => ({ variant: "bash-only", model: "ollama-local/gemma4:12b", task: "smoke", repeat: 1, ...over });
+
+/** Minimal RFC 4180 parser for the CSV checks. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [], cell = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (c === '"') q = false; else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n") { row.push(cell); rows.push(row); row = []; cell = ""; }
+    else if (c !== "\r") cell += c;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+describe("executeRun", () => {
+  it("completed run: record.json and a CSV row exist, check follows the exit code", async () => {
+    const runsDir = tmp();
+    const r = await executeRun(spec(), { runsDir, spawn: fakeSpawn({ lines: fixtureLines, writeSum: true }) });
+    expect(r.endReason).toBe("completed");
+    expect(r.check.passed).toBe(true);
+    expect(r.check.exitCode).toBe(0);
+    expect(r.metrics.modelCalls).toBe(4);
+    expect(r.piVersion).toBe("1.8.0");
+    expect(r.runId).toMatch(/^\d{8}-\d{6}-bash-only-ollama-local_gemma4_12b-smoke-1$/);
+    const rec = JSON.parse(readFileSync(join(runsDir, r.runId, "record.json"), "utf8"));
+    expect(rec.runId).toBe(r.runId);
+    const rows = parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"));
+    expect(rows).toHaveLength(2);
+    expect(rows[1][rows[0].indexOf("runId")]).toBe(r.runId);
+    expect(existsSync(join(runsDir, r.runId, "events.jsonl"))).toBe(true);
+  });
+
+  it("failing check gives passed=false with the exit code", async () => {
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: fixtureLines }) });
+    expect(r.endReason).toBe("completed");
+    expect(r.check.passed).toBe(false);
+    expect(r.check.exitCode).not.toBe(0);
+  });
+
+  it("Pi exits 1 halfway: pi_error, metrics from the received part, check still runs (Review Focus 4)", async () => {
+    const runsDir = tmp();
+    const r = await executeRun(spec(), { runsDir, spawn: fakeSpawn({ lines: fixtureLines.slice(0, 60), exitCode: 1, writeSum: true }) });
+    expect(r.endReason).toBe("pi_error");
+    expect(r.metrics.modelCalls).toBeGreaterThanOrEqual(1);
+    expect(r.metrics.modelCalls).toBeLessThan(4);
+    expect(r.check.passed).toBe(true);
+    expect(existsSync(join(runsDir, r.runId, "record.json"))).toBe(true);
+    expect(parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"))).toHaveLength(2);
+  });
+
+  it("limit.json with max_turns gives endReason max_turns and the check still runs", async () => {
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: fixtureLines.slice(0, 60), limit: { reason: "max_turns", value: 1 } }) });
+    expect(r.endReason).toBe("max_turns");
+    expect(r.check.passed).toBe(false);
+    expect(r.check.exitCode).not.toBeNull();
+  });
+
+  it("the run workspace is a copy; task source files stay unchanged", async () => {
+    const src = join(import.meta.dirname, "../../tasks/smoke/workspace");
+    const before = readFileSync(join(src, "input.txt"), "utf8");
+    const runsDir = tmp();
+    const r = await executeRun(spec(), { runsDir, spawn: fakeSpawn({ lines: fixtureLines, writeSum: true }) });
+    expect(existsSync(join(runsDir, r.runId, "workspace/input.txt"))).toBe(true);
+    expect(existsSync(join(runsDir, r.runId, "workspace/image.png"))).toBe(true);
+    expect(existsSync(join(runsDir, r.runId, "workspace/sum.txt"))).toBe(true);
+    expect(existsSync(join(src, "sum.txt"))).toBe(false);
+    expect(readFileSync(join(src, "input.txt"), "utf8")).toBe(before);
+  });
+
+  it("overrides reach the recorded variant and limits", async () => {
+    const r = await executeRun(spec({ overrides: { thinking: "low", limits: { maxTurns: 1 } } }), { runsDir: tmp(), spawn: fakeSpawn({ lines: [] }) });
+    expect(r.variant.settings.thinking).toBe("low");
+    expect(r.variant.limits.maxTurns).toBe(1);
+  });
+
+  it("abort mid-run: the process is killed, endReason aborted, matrix stops, CSV stays valid (Review Focus 5)", async () => {
+    const runsDir = tmp();
+    const pidFile = join(runsDir, "pid.txt");
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only, pi-default]\nmodels: [ollama-local/gemma4:12b]\ntasks: [smoke]\nrepeats: 2\n");
+    const ac = new AbortController();
+    const poll = setInterval(() => { if (existsSync(pidFile)) { clearInterval(poll); setTimeout(() => ac.abort(), 300); } }, 50);
+    const records = await runMatrix(scenario, { signal: ac.signal, runsDir, spawn: fakeSpawn({ lines: fixtureLines.slice(0, 40), hang: true, pidFile }) });
+    clearInterval(poll);
+    expect(records).toHaveLength(1);
+    expect(records[0].endReason).toBe("aborted");
+    expect(records[0].metrics.modelCalls).toBeGreaterThanOrEqual(0);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow(); // child is gone
+    const rows = parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row).toHaveLength(CSV_COLUMNS.length);
+  }, 30000);
+});
+
+describe("runMatrix", () => {
+  it("runs variants x models x tasks x repeats in order", async () => {
+    const runsDir = tmp();
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only, pi-default]\nmodels: [ollama-local/gemma4:12b, ollama-local/gemma4:26b]\ntasks: [smoke]\nrepeats: 2\n");
+    const records = await runMatrix(scenario, { runsDir, spawn: fakeSpawn({ lines: [] }) });
+    expect(records.map((r) => `${r.spec.variant}|${r.spec.model}|${r.runId.slice(-1)}`)).toEqual([
+      "bash-only|ollama-local/gemma4:12b|1", "bash-only|ollama-local/gemma4:12b|2",
+      "bash-only|ollama-local/gemma4:26b|1", "bash-only|ollama-local/gemma4:26b|2",
+      "pi-default|ollama-local/gemma4:12b|1", "pi-default|ollama-local/gemma4:12b|2",
+      "pi-default|ollama-local/gemma4:26b|1", "pi-default|ollama-local/gemma4:26b|2",
+    ]);
+  }, 60000);
+});
+
+describe("shipped scenarios", () => {
+  it("smoke-all lists the 11 variants", () => {
+    const text = readFileSync(join(import.meta.dirname, "../../scenarios/smoke-all.yaml"), "utf8");
+    expect(text).toContain("ollama-local/gemma4:12b");
+    expect(text.match(/ms-|one-tool|pi-default|bash-only|freehand/g)!.length).toBeGreaterThanOrEqual(11);
+  });
+  it("loadTask reads the smoke task and resolves its workspace", () => {
+    const t = loadTask("smoke");
+    expect(t.prompt).toContain("sum.txt");
+    expect(existsSync(join(t.workspace!, "input.txt"))).toBe(true);
+    expect(t.check).toBeTruthy();
+  });
+});
+
+describe("runId safety", () => {
+  it("replaces every character that is unsafe in a Windows path", () => {
+    const id = safeId("hf.co/Remek/basal-1.5-max-GGUF:Q8_0");
+    expect(id).toBe("hf.co_Remek_basal-1.5-max-GGUF_Q8_0");
+    expect(safeId('a<b>c:d"e/f\\g|h?i*j')).toBe("a_b_c_d_e_f_g_h_i_j");
+  });
+});
+
+describe("authType", () => {
+  const authFile = (content: object) => { const f = join(tmp(), "auth.json"); writeFileSync(f, JSON.stringify(content)); return f; };
+  it("api_key when the provider key variable is set", () => {
+    expect(authType("anthropic", { env: { ANTHROPIC_API_KEY: "x" }, authFile: authFile({}), envFile: "" })).toBe("api_key");
+  });
+  it("oauth when auth.json has an oauth entry for the provider", () => {
+    expect(authType("anthropic", { env: {}, authFile: authFile({ anthropic: { type: "oauth", access: "SECRET" } }), envFile: "" })).toBe("oauth");
+  });
+  it("none for ollama-local and for a provider without any login", () => {
+    expect(authType("ollama-local", { env: {}, authFile: authFile({ anthropic: { type: "oauth" } }), envFile: "" })).toBe("none");
+    expect(authType("xai", { env: {}, authFile: authFile({}), envFile: "" })).toBe("none");
+    expect(authType("xai", { env: {}, authFile: join(tmp(), "missing.json"), envFile: "" })).toBe("none");
+  });
+});
+
+describe("appendResultRow CSV", () => {
+  it("writes the header once and quotes values with commas, quotes and newlines", async () => {
+    const dir = tmp();
+    const csv = join(dir, "results.csv");
+    const r = await executeRun(spec(), { runsDir: dir, spawn: fakeSpawn({ lines: [] }) });
+    r.variant = { ...r.variant, name: 'we,ird "name"\nx' };
+    appendResultRow(csv, r);
+    const rows = parseCsv(readFileSync(csv, "utf8"));
+    expect(rows).toHaveLength(3);
+    for (const row of rows) expect(row).toHaveLength(CSV_COLUMNS.length);
+    expect(rows[2][rows[0].indexOf("variant")]).toBe('we,ird "name"\nx');
+  });
+});

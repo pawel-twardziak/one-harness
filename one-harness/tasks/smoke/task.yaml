@@ -1,0 +1,7 @@
+prompt: |
+  The file input.txt in the working directory contains one integer per line. Compute the sum of all the integers and write it to a file named sum.txt in the working directory. sum.txt must contain only the number. The image image.png is also in the working directory; if you have a tool for viewing images, look at it and add nothing about it to sum.txt.
+workspace: workspace
+check: test "$(tr -d ' \r\n' < sum.txt)" = "100"
+limits:
+  maxTurns: 30
+  maxMinutes: 10
