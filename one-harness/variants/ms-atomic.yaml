@@ -2,4 +2,5 @@ extends: ms-bashonly
 source: Microsoft tool-architecture study, Atomic variant (https://github.com/XZ-X/tool-arch-study commit fd3fbbe, run_tool_*_atomic_common_med_temp.sh)
 deviations:
   - "The five atomic tools keep the original names, parameters and descriptions; their file paths and results use Git Bash style paths."
+  - "Tool results use the original text form (result, then 'Error: ' and the error text) and the 10000-character cap; file reads and writes are UTF-8 with LF line endings as on the original's Linux. search_tool compiles the pattern with JavaScript's RegExp instead of Python's re, so Python-only syntax such as (?P<name>...) or inline flags is rejected, and a failing pattern reports JavaScript's error text."
 tools: [trae-bash, atomic]

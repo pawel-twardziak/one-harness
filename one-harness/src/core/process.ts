@@ -72,3 +72,14 @@ export async function killTree(pid: number): Promise<void> {
   }
   try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ }
 }
+
+/** Long-lived Git Bash reading commands from stdin, with exactly the given environment (no inheritance). */
+export function spawnBashSession(opts: { cwd: string; env: Record<string, string> }): ChildProcess {
+  return spawn(bashPath(), [], {
+    cwd: opts.cwd,
+    env: opts.env,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+    detached: process.platform !== "win32",
+  });
+}
