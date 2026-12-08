@@ -46,7 +46,18 @@ export interface RunRecord {
   durationMs: number;
   metrics: RunMetrics;
 }
-export interface ExecuteOpts { signal?: AbortSignal; spawn?: typeof nodeSpawn; runsDir?: string; index?: number; tasksDir?: string }
+export interface ExecuteOpts {
+  signal?: AbortSignal;
+  spawn?: typeof nodeSpawn;
+  runsDir?: string;
+  index?: number;
+  tasksDir?: string;
+  /** Grace after maxMinutes before the runner kills a Pi that the limits extension did not stop (default 60 s). */
+  backstopGraceMs?: number;
+}
+
+/** How long after maxMinutes the runner waits for the limits extension before it kills Pi itself. */
+export const BACKSTOP_GRACE_MS = 60_000;
 
 /** Task `workspace` is resolved relative to the task directory. */
 export function loadTask(name: string, dir: string = TASKS_DIR): Task {
@@ -170,6 +181,8 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   const signal = opts.signal;
   let exitCode: number | null = null;
   let spawnFailed = false;
+  let backstopHit = false;
+  const grace = opts.backstopGraceMs ?? BACKSTOP_GRACE_MS;
   if (!signal?.aborted) {
     const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
     const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
@@ -181,10 +194,19 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     child.stderr!.on("data", (d: Buffer) => appendFileSync(stderrFile, d));
     const onAbort = () => { if (child.pid) void killTree(child.pid); };
     signal?.addEventListener("abort", onAbort, { once: true });
+    // Backstop: the limits extension aborts Pi at maxMinutes; if Pi is still running after a grace period
+    // (a hung extension, a blocking tool, Pi ignoring the abort), the runner kills it and records max_minutes.
+    const maxMs = cfg.limits.maxMinutes !== undefined ? cfg.limits.maxMinutes * 60_000 : undefined;
+    const backstop = maxMs === undefined ? undefined : setTimeout(() => {
+      backstopHit = true;
+      appendFileSync(stderrFile, `[runner] Pi did not stop at maxMinutes ${cfg.limits.maxMinutes}; killed after a grace of ${grace} ms\n`);
+      if (child.pid) void killTree(child.pid);
+    }, maxMs + grace);
     exitCode = await new Promise<number | null>((res) => {
       child.on("error", (e) => { spawnFailed = true; appendFileSync(stderrFile, `spawn error: ${e.message}\n`); res(null); });
       child.on("close", (c) => res(c));
     });
+    clearTimeout(backstop);
     signal?.removeEventListener("abort", onAbort);
   }
   const durationMs = Date.now() - started;
@@ -194,6 +216,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   if (signal?.aborted) endReason = "aborted";
   else {
     endReason = readLimitReason(cfg.artifactsDir)
+      ?? (backstopHit ? "max_minutes" : undefined)
       ?? (spawnFailed || exitCode !== 0 || lastRequestFailed(events) ? "pi_error" : "completed");
   }
 

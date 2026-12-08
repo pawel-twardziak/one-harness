@@ -117,9 +117,15 @@ Other files in a run directory: `run-config.json` (what the extensions read), `s
 `system-prompt-append.md`), `session/` (Pi's session files), `artifacts/` (for example `limit.json` and saved full outputs) and `ctx/` (`transcript.json` and `edits.jsonl` in
 self-managed mode). `runs/` is git-ignored.
 
-End reasons: `completed`, `max_turns`, `max_cost`, `max_minutes` (the limits extension aborted Pi),
+End reasons: `completed`, `max_turns`, `max_cost`, `max_minutes` (the limits extension aborted Pi; `max_minutes` also
+when Pi was still running 60 s after `maxMinutes` and the runner killed it, noted in `stderr.log`),
 `pi_error` (Pi failed, the final request was rejected, or the process could not start), `aborted` (Ctrl+C).
-The default limits when nothing sets them are 150 turns and 30 minutes; there is no default cost cap.
+The limits extension stops a run only after a turn that produced tool results, so a run whose final reply lands exactly
+on a limit is `completed`.
+
+Limits are merged once by the runner, later sources winning: defaults (150 turns and 30 minutes; no default cost cap)
+< the variant's `limits` < the task's `limits` < scenario `overrides.limits` or the `--max-*` options. The result is in
+`record.json` (`limits`) and `run-config.json`.
 
 ## Variants
 

@@ -158,6 +158,21 @@ describe("executeRun", () => {
     });
   });
 
+  it("backstop: a Pi that ignores the time limit is killed at maxMinutes + grace and recorded as max_minutes (Finding 15)", async () => {
+    const runsDir = tmp();
+    const pidFile = join(runsDir, "pid.txt");
+    const t0 = Date.now();
+    const r = await executeRun(spec({ overrides: { limits: { maxMinutes: 0.01 } } }), {
+      runsDir, backstopGraceMs: 300, spawn: fakeSpawn({ lines: fixtureLines.slice(0, 40), hang: true, pidFile }),
+    });
+    expect(r.endReason).toBe("max_minutes");
+    expect(Date.now() - t0).toBeLessThan(20000);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow(); // the fake Pi is gone
+    expect(readFileSync(join(runsDir, r.runId, "stderr.log"), "utf8")).toContain("[runner] Pi did not stop");
+    expect(r.check.exitCode).not.toBeNull(); // the check still runs
+  }, 30000);
+
   it("abort mid-run: the process is killed, endReason aborted, matrix stops, CSV stays valid (Review Focus 5)", async () => {
     const runsDir = tmp();
     const pidFile = join(runsDir, "pid.txt");
