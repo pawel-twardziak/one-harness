@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { killTree, decodeOutput } from "../core/process.js";
+import { killTree, killTagged, decodeOutput, procTag, PROC_TAG_VAR } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 
 export const PYTHON_DESCRIPTION =
@@ -54,7 +54,7 @@ export async function runPython(code: string, cfg: RunConfig, signal?: AbortSign
   try {
     const child = spawn("python", [script], {
       cwd: cfg.workspaceDir,
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
+      env: { ...process.env, [PROC_TAG_VAR]: procTag(), PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
@@ -107,5 +107,8 @@ export function createPythonTool() {
 }
 
 export default function (pi: ExtensionAPI) {
+  procTag(); // before any command: Pi's own processes and ours carry the same tag
   pi.registerTool(createPythonTool() as any);
+  // Background and orphaned processes (e.g. `nohup ... &`) must not outlive the session.
+  pi.on("session_shutdown", async () => { await killTagged(procTag()); });
 }

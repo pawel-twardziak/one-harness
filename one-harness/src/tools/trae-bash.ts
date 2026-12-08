@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { spawnBashSession, killTree, decodeOutput } from "../core/process.js";
+import { spawnBashSession, killTree, killTagged, decodeOutput, procTag, PROC_TAG_VAR } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 
 /** BashTool.get_description */
@@ -62,6 +62,8 @@ function minimalEnv(): Record<string, string> {
   set("SYSTEMROOT", e.SYSTEMROOT ?? e.SystemRoot);
   set("TEMP", e.TEMP);
   set("TMP", e.TMP);
+  // Not in the original: the run's process tag, so processes left by the session can be killed at run end (killTagged).
+  set(PROC_TAG_VAR, procTag());
   return env;
 }
 
@@ -253,6 +255,9 @@ export function createTraeBashTool(getSession: () => TraeBashSession) {
 export default function (pi: ExtensionAPI) {
   let session: TraeBashSession | undefined;
   const get = () => (session ??= new TraeBashSession(loadRunConfig()));
+  procTag(); // before any command: Pi's own processes and ours carry the same tag
   pi.registerTool(createTraeBashTool(get) as any);
-  pi.on("session_shutdown", async () => { await session?.close(); session = undefined; });
+  // close() kills the shell's tree; background commands run in `( ... )` are reparented and outside it, and stop() on a
+  // timeout or restart leaves the old shell's commands running (as in the original), so all tagged processes go too.
+  pi.on("session_shutdown", async () => { await session?.close(); session = undefined; await killTagged(procTag()); });
 }

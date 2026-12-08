@@ -7,7 +7,7 @@ deviations:
   - "The prompt (sys_prompt_wo_other_tools.txt) is copied verbatim, including the issue-fixing requirements and the literal triple-quote lines of the source file, and replaces Pi's system prompt; tasks should keep in mind that ms-* variants are tuned for fixing issues."
   - "The first message uses the Trae template ([Project root path] / [Problem statement]); the path is the task's workspace in Git Bash form, and the task text stands in for the issue text."
   - "Models are called through Pi's provider APIs instead of the original OpenAI-compatible chat-completions client."
-  - "trae-bash passes a minimal environment needed by Git Bash instead of the original empty env (env={})."
+  - "trae-bash passes a minimal environment needed by Git Bash instead of the original empty env (env={}), plus ONE_HARNESS_PROC_TAG, the run's process tag by which processes left running are killed at the end of the run."
   - "The 10000-character cap on tool results, done in the original agent loop (agent/base.py), is done by the trae-bash and atomic tools themselves."
   - "trae-bash marks the end of a command's output with a random per-session token written to stdout and stderr, instead of the fixed '<<exit>>' on stdout only, so command output cannot be mistaken for it and output without a trailing newline works."
   - "trae-bash does not run the conda activation line (source /opt/miniconda3/etc/profile.d/conda.sh; conda activate testbed) that the original prepends to every command outside live mode: it is specific to the SWE-bench containers."

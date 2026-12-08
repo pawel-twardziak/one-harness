@@ -2,7 +2,7 @@ source: Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU),
 deviations:
   - "Pi's default system prompt is used because Schmid's prompt was never published (slide 13 gives only the total prompt and tool size of 574 tokens)."
   - "Parameter descriptions of the bash tool are not published; the short ones from slide 11 ('the command to run', 'short summary') are used."
-  - "Result texts are ours because Schmid did not publish them: the truncation marker (\"…[N lines omitted; full output: <path>]…\"), the background notice (\"Command still running after N ms; moved to the background. pid: P, log: <path>\"), and a trailing \"[exit code: N]\" line for non-zero exit codes. The pid is the Git Bash pid (usable with kill), the paths are in /c/... form."
+  - "Result texts are ours because Schmid did not publish them: the truncation marker (\"…[N lines omitted; full output: <path>]…\"), the background notice (\"Command still running after N ms; moved to the background. pid: P, log: <path>\"), and a trailing \"[exit code: N]\" line for non-zero exit codes. The pid is the Git Bash pid of the shell that runs the command in a background subshell and waits for it; kill <pid> makes that shell stop its whole process group (the command and its children). The paths are in /c/... form."
 tools: [schmid-bash]
 prompt: pi-default
 context: {mode: pi, compaction: true}

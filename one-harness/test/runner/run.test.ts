@@ -6,11 +6,12 @@ import { describe, expect, it } from "vitest";
 import { appendResultRow, CSV_COLUMNS } from "../../src/runner/results.js";
 import { authType, executeRun, loadTask, safeId, validateRuns, type RunSpec } from "../../src/runner/run.js";
 import { runMatrix } from "../../src/runner/matrix.js";
+import { countProcs, uniqueSleep } from "../helpers/procs.js";
 
 const FIXTURE = join(import.meta.dirname, "../fixtures/events-bash-x3.jsonl");
 const fixtureLines = readFileSync(FIXTURE, "utf8").split("\n").filter(Boolean);
 
-interface FakeOpts { lines?: string[]; exitCode?: number; hang?: boolean; limit?: { reason: string; value: number }; writeSum?: boolean; pidFile?: string }
+interface FakeOpts { lines?: string[]; exitCode?: number; hang?: boolean; limit?: { reason: string; value: number }; writeSum?: boolean; pidFile?: string; bgSleep?: number }
 
 /** A stand-in for spawn(): ignores Pi's command line and runs a Node child that prints recorded JSONL. */
 function fakeSpawn(o: FakeOpts): typeof spawn {
@@ -23,6 +24,7 @@ function fakeSpawn(o: FakeOpts): typeof spawn {
     const cfg = JSON.parse(fs.readFileSync(process.env.ONE_HARNESS_RUN_CONFIG, "utf8"));
     if (o.pidFile) fs.writeFileSync(o.pidFile, String(process.pid));
     if (o.writeSum) fs.writeFileSync(path.join(process.cwd(), "sum.txt"), "100\\n");
+    if (o.bgSleep) require("child_process").spawnSync("C:/Program Files/Git/usr/bin/bash.exe", ["-c", "sleep " + o.bgSleep + " > /dev/null 2>&1 &"], { stdio: "ignore" });
     if (o.limit) { fs.mkdirSync(cfg.artifactsDir, { recursive: true }); fs.writeFileSync(path.join(cfg.artifactsDir, "limit.json"), JSON.stringify(o.limit)); }
     process.stdout.write(fs.readFileSync(${JSON.stringify(linesFile)}));
     if (o.hang) setInterval(() => {}, 1000); else process.exit(o.exitCode || 0);
@@ -206,6 +208,24 @@ describe("runMatrix", () => {
       "pi-default|ollama-local/gemma4:26b|1", "pi-default|ollama-local/gemma4:26b|2",
     ]);
   }, 60000);
+});
+
+describe("process cleanup at run end (Finding 2)", () => {
+  it("a background sleep started by Pi's shell (inheriting the run's tag) does not survive the run", async () => {
+    const n = uniqueSleep();
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: fixtureLines, writeSum: true, bgSleep: n }) });
+    expect(r.endReason).toBe("completed");
+    expect(await countProcs(`sleep ${n}`)).toBe(0);
+  }, 30_000);
+  it("a background sleep left by the check command does not survive the run", async () => {
+    const d = tmp();
+    const n = uniqueSleep();
+    mkdirSync(join(d, "bg"), { recursive: true });
+    writeFileSync(join(d, "bg", "task.yaml"), `prompt: do it\ncheck: sleep ${n} > /dev/null 2>&1 & true\n`);
+    const r = await executeRun(spec({ task: "bg" }), { runsDir: tmp(), tasksDir: d, spawn: fakeSpawn({ lines: [] }) });
+    expect(r.check.passed).toBe(true);
+    expect(await countProcs(`sleep ${n}`)).toBe(0);
+  }, 30_000);
 });
 
 describe("upfront validation (Finding 6)", () => {

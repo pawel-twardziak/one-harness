@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { parse } from "yaml";
-import { decodeOutput, killTree, spawnShell } from "../core/process.js";
+import { decodeOutput, killTagged, killTree, PROC_TAG_VAR, spawnShell } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
@@ -170,10 +170,10 @@ export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): void {
   if (problems.size > 0) throw new Error(`Invalid run settings, nothing was started:\n  ${[...problems].join("\n  ")}`);
 }
 
-/** Runs the task's check command in the run workspace (5 minute limit). */
-async function runCheck(cmd: string | undefined, cwd: string): Promise<RunRecord["check"]> {
+/** Runs the task's check command in the run workspace (5 minute limit), with the run's process tag. */
+async function runCheck(cmd: string | undefined, cwd: string, tag: string): Promise<RunRecord["check"]> {
   if (!cmd) return { passed: null, exitCode: null, output: "" };
-  const child = spawnShell(cmd, { cwd });
+  const child = spawnShell(cmd, { cwd, env: { [PROC_TAG_VAR]: tag } });
   const chunks: Buffer[] = [];
   child.stdout!.on("data", (d: Buffer) => chunks.push(d));
   child.stderr!.on("data", (d: Buffer) => chunks.push(d));
@@ -228,6 +228,7 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     return await runInDir();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
+    await killTagged(runId);
     try { appendFileSync(stderrFile, `[runner] harness error: ${e instanceof Error && e.stack ? e.stack : msg}\n`); } catch { /* best effort */ }
     let events: unknown[] = [];
     try { events = existsSync(eventsFile) ? parseJsonl(readFileSync(eventsFile)) : []; } catch { /* no events */ }
@@ -283,6 +284,9 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
       signal?.removeEventListener("abort", onAbort);
     }
     const durationMs = Date.now() - started;
+    // Pi is gone; whatever it or the model started and left running (background jobs, orphans) goes too, before the
+    // check looks at the workspace.
+    await killTagged(runId);
 
     const events = parseJsonl(readFileSync(eventsFile));
     let endReason: EndReason;
@@ -295,7 +299,8 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
 
     const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
     // The check runs after a Pi error or a limit too (only an operator abort skips it).
-    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir);
+    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir, runId);
+    await killTagged(runId); // the check's own leftovers
 
     const record: RunRecord = {
       runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),

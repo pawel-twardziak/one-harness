@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { killTree } from "../core/process.js";
+import { killTagged, killTree, procTag } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 import { effectiveLimits } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl } from "../runner/events.js";
@@ -127,8 +127,10 @@ export async function runSubagent(parent: RunConfig, n: number, query: string, o
   const exit: { code: number | null } = { code: null };
   let failed = false;
   const signal = opts.signal;
+  // The child's processes carry a sub-tag of the run's: killed when the subagent ends, and by the run-end sweep.
+  const tag = `${procTag()}/sub-${n}`;
   if (!signal?.aborted) {
-    const inv = buildPiInvocation(cfg, query);
+    const inv = buildPiInvocation(cfg, query, { procTag: tag });
     const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
       cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     });
@@ -148,6 +150,7 @@ export async function runSubagent(parent: RunConfig, n: number, query: string, o
     const how = await Promise.race([closed, aborted]);
     signal?.removeEventListener("abort", onAbort);
     if (how === "aborted") failed = true;
+    await killTagged(tag);
   } else failed = true;
 
   const events = parseJsonl(readFileSync(eventsFile));

@@ -37,8 +37,9 @@ export function spawnShell(
   const args = [...(opts.login ? ["-l"] : []), "-c", RUNNER];
   return spawn(bashPath(), args, {
     cwd: opts.cwd,
-    // The command variable is set last so the caller's env cannot replace or drop it.
-    env: { ...process.env, ...opts.env, [COMMAND_VAR]: cmd },
+    // The run's process tag (killTagged) unless the caller sets one; the command variable is set last so the
+    // caller's env cannot replace or drop it.
+    env: { ...process.env, ...(opts.env?.[PROC_TAG_VAR] ? {} : { [PROC_TAG_VAR]: procTag() }), ...opts.env, [COMMAND_VAR]: cmd },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     detached: process.platform !== "win32",
@@ -129,4 +130,62 @@ export function spawnBashSession(opts: { cwd: string; env: Record<string, string
     windowsHide: true,
     detached: process.platform !== "win32",
   });
+}
+
+/**
+ * Every process a run starts carries this environment variable (value: the run id; a find_code_context subagent gets
+ * `<run id>/sub-<n>`). Children inherit it, also after they are reparented (`cmd &`, `nohup`), also those started by
+ * Pi's own bash tool, and native programs started from Git Bash. killTagged() finds them by it.
+ */
+export const PROC_TAG_VAR = "ONE_HARNESS_PROC_TAG";
+
+/**
+ * The tag of this process's run: ONE_HARNESS_PROC_TAG from the environment (the runner sets it for Pi). Without a
+ * runner (`pi -e ...`) a tag is made once and put into process.env, so Pi's built-in bash inherits it too.
+ */
+export function procTag(): string {
+  let tag = process.env[PROC_TAG_VAR];
+  if (!tag) {
+    tag = `pi-${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+    process.env[PROC_TAG_VAR] = tag;
+  }
+  return tag;
+}
+
+// Prints "<pid> <winpid>" of every msys process (Git Bash, its programs, native programs it started) whose environment
+// holds PROC_TAG_VAR=<tag> or PROC_TAG_VAR=<tag>/...; builtins only, so the scan starts no process of its own.
+const SCAN_TAGGED =
+  't="$1"; for d in /proc/[0-9]*; do p=${d#/proc/}; [ "$p" = "$$" ] && continue; [ -r "$d/environ" ] || continue; ' +
+  'while IFS= read -r -d "" kv; do if [ "$kv" = "$t" ] || [ "${kv#"$t"/}" != "$kv" ]; then ' +
+  'w=; [ -r "$d/winpid" ] && read -r w < "$d/winpid"; echo "$p ${w:-}"; break; fi; done 2>/dev/null < "$d/environ"; done';
+
+/**
+ * Kills every process carrying the run's tag (see PROC_TAG_VAR), including those of sub-tags `<tag>/...`: one bash
+ * scan of /proc, then one `taskkill /T /F` by Windows PID (on other systems SIGKILL by pid). Used at run end by the
+ * runner and in the shell tools' session_shutdown, so background and orphaned processes do not outlive the run.
+ * Processes that dropped the variable (`env -i`) or native grandchildren of a native program are not found.
+ */
+export async function killTagged(tag: string): Promise<void> {
+  if (!tag) return;
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env[PROC_TAG_VAR];
+  const out = await new Promise<string>((resolve) => {
+    let c: ChildProcess;
+    try {
+      c = spawn(bashPath(), ["-c", SCAN_TAGGED, "oh-scan", `${PROC_TAG_VAR}=${tag}`], { env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    } catch { return resolve(""); }
+    const buf: Buffer[] = [];
+    const timer = setTimeout(() => { try { c.kill(); } catch { /* gone */ } }, killTreeHelpers.timeoutMs);
+    c.stdout!.on("data", (d: Buffer) => buf.push(d));
+    c.on("close", () => { clearTimeout(timer); resolve(decodeOutput(Buffer.concat(buf))); });
+    c.on("error", () => { clearTimeout(timer); resolve(""); });
+  });
+  const rows = out.split("\n").map((l) => l.trim().split(/\s+/)).filter((r) => /^\d+$/.test(r[0] ?? ""));
+  if (rows.length === 0) return;
+  if (process.platform === "win32") {
+    const wins = [...new Set(rows.map((r) => r[1]).filter((w): w is string => !!w && /^\d+$/.test(w) && Number(w) !== process.pid))];
+    if (wins.length) await run("taskkill", [...wins.flatMap((w) => ["/PID", w]), "/T", "/F"]);
+    return;
+  }
+  for (const r of rows) try { process.kill(Number(r[0]), "SIGKILL"); } catch { /* gone */ }
 }

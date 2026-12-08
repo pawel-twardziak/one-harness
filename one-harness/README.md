@@ -116,6 +116,14 @@ overrides:                      # optional, applied to every run
    (Git Bash, 5 minute timeout), writes `record.json` and appends a row to `runs/results.csv`.
 4. A run that ends in a Pi error, a limit or a crash still gets a record, a row and a `check`. Only an operator abort
    (`aborted`) skips the `check`.
+5. Nothing the run started outlives it. Pi and everything below it get the environment variable
+   `ONE_HARNESS_PROC_TAG=<runId>` (a `find_code_context` subagent `<runId>/sub-<n>`), which child processes inherit,
+   also when they are put in the background or orphaned (`cmd &`, `nohup`), also those of Pi's own `bash` tool and
+   native programs started from Git Bash. When Pi exits, and again after the `check`, the runner kills every process
+   that carries the tag (one scan of `/proc/*/environ` in Git Bash, then `taskkill /T /F`); the shell tools and
+   `python` do the same in Pi's `session_shutdown`. Not found: a process started with a cleared environment
+   (`env -i`), and native Windows programs that were not started from Git Bash, e.g. a program that the `python`
+   tool's code starts with `subprocess` (a Git Bash program started that way is found) once its parent has exited.
 
 Other files in a run directory: `run-config.json` (what the extensions read), `system-prompt.md` (or
 `system-prompt-append.md`), `session/` (Pi's session files), `artifacts/` (for example `limit.json` and saved full outputs) and `ctx/` (`transcript.json` and `edits.jsonl` in

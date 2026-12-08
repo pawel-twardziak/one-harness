@@ -7,7 +7,7 @@ import { userInfo } from "node:os";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { spawnShell, killTree, decodeOutput } from "../core/process.js";
+import { spawnShell, killTree, killTagged, decodeOutput, procTag } from "../core/process.js";
 import { truncateMiddle } from "../core/truncate.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 import { toShellPath } from "../core/paths.js";
@@ -97,5 +97,8 @@ export function createFreehandBashTool() {
 }
 
 export default function (pi: ExtensionAPI) {
+  procTag(); // before any command: Pi's own processes and ours carry the same tag
   pi.registerTool(createFreehandBashTool() as any);
+  // Background and orphaned processes (e.g. `nohup ... &`) must not outlive the session.
+  pi.on("session_shutdown", async () => { await killTagged(procTag()); });
 }

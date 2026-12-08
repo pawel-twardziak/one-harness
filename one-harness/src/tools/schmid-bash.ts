@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { spawnShell, killTree, decodeOutput } from "../core/process.js";
+import { spawnShell, killTree, killTagged, decodeOutput, procTag } from "../core/process.js";
 import { truncateHeadTailLines, saveFullOutput } from "../core/truncate.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 import { toShellPath } from "../core/paths.js";
@@ -42,8 +42,16 @@ export async function runSchmidBash(
   // `$$` is the shell's own (msys) pid, the one `kill` inside Git Bash understands.
   // The shell itself redirects stdout and stderr to the log, so the log is complete independent
   // of Node and nothing accumulates in memory after the hand-off.
-  const script = `echo $$ > '${toShellPath(pidFile)}'\nexec >> '${toShellPath(logFile)}' 2>&1\n${p.command}`;
-  const child = spawnShell(script, { cwd: cfg.workspaceDir });
+  // The command runs in a background subshell that the shell waits for: a TERM to the reported pid (`kill <pid>`, as
+  // the description says) then reaches the trap, which stops the shell's whole process group, i.e. the command and its
+  // children; a shell waiting on a foreground command would only run the trap after the command ended. The command
+  // text travels in OH_SCHMID_COMMAND (unset before it runs), so it is not parsed as part of this script. `$$` in the
+  // command is still the reported pid. As usual for `&` in a non-interactive shell, the command ignores SIGINT/SIGQUIT.
+  const script =
+    `echo $$ > '${toShellPath(pidFile)}'\nexec >> '${toShellPath(logFile)}' 2>&1\n` +
+    `trap 'trap - TERM; kill -TERM -- -$$ 2>/dev/null; exit 143' TERM\n` +
+    `( eval -- "unset OH_SCHMID_COMMAND; $OH_SCHMID_COMMAND" ) &\nwait $!`;
+  const child = spawnShell(script, { cwd: cfg.workspaceDir, env: { OH_SCHMID_COMMAND: p.command } });
 
   const outcome = await new Promise<{ code: number | null } | "timeout" | "aborted">((resolve) => {
     const timer = setTimeout(() => resolve("timeout"), after);
@@ -101,5 +109,8 @@ export function createSchmidBashTool() {
 }
 
 export default function (pi: ExtensionAPI) {
+  procTag(); // before any command: Pi's own processes and ours carry the same tag
   pi.registerTool(createSchmidBashTool() as any);
+  // Commands moved to the background, and anything started with `&`, must not outlive the session.
+  pi.on("session_shutdown", async () => { await killTagged(procTag()); });
 }

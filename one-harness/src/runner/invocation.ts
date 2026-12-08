@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { toShellPath } from "../core/paths.js";
+import { PROC_TAG_VAR } from "../core/process.js";
 import type { RunConfig } from "../core/run-config.js";
 import { BUILTIN_TOOLS, MODULES, type ModuleName } from "../variants/schema.js";
 import { assemblePrompt } from "../variants/prompt.js";
@@ -59,7 +60,7 @@ export function workdirFor(cfg: RunConfig): string {
 export function buildPiInvocation(
   cfg: RunConfig,
   userMessage: string,
-  opts: { extraExtensions?: string[]; promptOverride?: string; envFile?: string } = {},
+  opts: { extraExtensions?: string[]; promptOverride?: string; envFile?: string; procTag?: string } = {},
 ): PiInvocation {
   const v = cfg.variant;
   const configFile = writeRunConfig(cfg);
@@ -110,7 +111,9 @@ export function buildPiInvocation(
   return {
     command: process.execPath,
     args,
-    env: { ...loadEnv(opts.envFile ?? join(ROOT, ".env")), ONE_HARNESS_RUN_CONFIG: configFile },
+    // The process tag (default: the run id) is inherited by everything Pi starts, so the run's processes can be found
+    // and killed at its end (killTagged).
+    env: { ...loadEnv(opts.envFile ?? join(ROOT, ".env")), ONE_HARNESS_RUN_CONFIG: configFile, [PROC_TAG_VAR]: opts.procTag ?? cfg.runId },
     cwd: cfg.workspaceDir,
   };
 }
