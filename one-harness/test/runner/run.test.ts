@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { appendResultRow, CSV_COLUMNS } from "../../src/runner/results.js";
-import { authType, executeRun, loadTask, safeId, type RunSpec } from "../../src/runner/run.js";
+import { authType, executeRun, loadTask, safeId, validateRuns, type RunSpec } from "../../src/runner/run.js";
 import { runMatrix } from "../../src/runner/matrix.js";
 
 const FIXTURE = join(import.meta.dirname, "../fixtures/events-bash-x3.jsonl");
@@ -180,7 +180,7 @@ describe("executeRun", () => {
     writeFileSync(scenario, "variants: [bash-only, pi-default]\nmodels: [ollama-local/gemma4:12b]\ntasks: [smoke]\nrepeats: 2\n");
     const ac = new AbortController();
     const poll = setInterval(() => { if (existsSync(pidFile)) { clearInterval(poll); setTimeout(() => ac.abort(), 300); } }, 50);
-    const records = await runMatrix(scenario, { signal: ac.signal, runsDir, spawn: fakeSpawn({ lines: fixtureLines.slice(0, 40), hang: true, pidFile }) });
+    const records = await runMatrix(scenario, { signal: ac.signal, runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: fixtureLines.slice(0, 40), hang: true, pidFile }) });
     clearInterval(poll);
     expect(records).toHaveLength(1);
     expect(records[0].endReason).toBe("aborted");
@@ -198,7 +198,7 @@ describe("runMatrix", () => {
     const runsDir = tmp();
     const scenario = join(runsDir, "s.yaml");
     writeFileSync(scenario, "variants: [bash-only, pi-default]\nmodels: [ollama-local/gemma4:12b, ollama-local/gemma4:26b]\ntasks: [smoke]\nrepeats: 2\n");
-    const records = await runMatrix(scenario, { runsDir, spawn: fakeSpawn({ lines: [] }) });
+    const records = await runMatrix(scenario, { runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: [] }) });
     expect(records.map((r) => `${r.spec.variant}|${r.spec.model}|${r.runId.slice(-1)}`)).toEqual([
       "bash-only|ollama-local/gemma4:12b|1", "bash-only|ollama-local/gemma4:12b|2",
       "bash-only|ollama-local/gemma4:26b|1", "bash-only|ollama-local/gemma4:26b|2",
@@ -206,6 +206,51 @@ describe("runMatrix", () => {
       "pi-default|ollama-local/gemma4:26b|1", "pi-default|ollama-local/gemma4:26b|2",
     ]);
   }, 60000);
+});
+
+describe("upfront validation (Finding 6)", () => {
+  const models = () => new Set(["ollama-local/gemma4:12b", "ollama-local/gemma4:26b"]);
+  const scenario = (body: string) => { const d = tmp(); const f = join(d, "s.yaml"); writeFileSync(f, body); return { dir: d, file: f }; };
+  const neverSpawn = (() => { throw new Error("spawn must not be called"); }) as unknown as typeof spawn;
+
+  it("a typo in any variant, task or model stops the matrix before the first run, naming every problem", async () => {
+    const s = scenario("variants: [bash-only, bash-onyl]\nmodels: [ollama-local/gemma4:12b, gemma4:12b, ollama-local/gemma9]\ntasks: [smoke, smok]\n");
+    const err = await runMatrix(s.file, { runsDir: s.dir, spawn: neverSpawn, listModels: models }).then(() => null, (e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err!.message).toContain('Unknown variant "bash-onyl"');
+    expect(err!.message).toContain('Unknown task "smok"');
+    expect(err!.message).toContain('Model "gemma4:12b" must be "provider/id"');
+    expect(err!.message).toContain('Model "ollama-local/gemma9" is not available');
+    expect(existsSync(join(s.dir, "results.csv"))).toBe(false);
+    expect(readdirSync(s.dir)).toEqual(["s.yaml"]);
+  });
+
+  it("validates the variant together with the scenario overrides", async () => {
+    const s = scenario("variants: [freehand]\nmodels: [ollama-local/gemma4:12b]\ntasks: [smoke]\noverrides: {context: {mode: pi}}\n");
+    const err = await runMatrix(s.file, { runsDir: s.dir, spawn: neverSpawn, listModels: models }).then(() => null, (e: Error) => e);
+    expect(err!.message).toContain("requires context self-managed");
+  });
+
+  it("validateRuns accepts a valid set; an unknown model list (Pi could not list) checks only the form", () => {
+    expect(() => validateRuns([spec()], { listModels: models })).not.toThrow();
+    expect(() => validateRuns([spec({ model: "anthropic/claude-x" })], { listModels: () => undefined })).not.toThrow();
+  });
+});
+
+describe("harness_error (Finding 6)", () => {
+  it("a throw after the run directory exists still writes record.json and a CSV row with endReason harness_error", async () => {
+    const runsDir = tmp();
+    const boom = (() => { throw new Error("boom in spawn"); }) as unknown as typeof spawn;
+    const r = await executeRun(spec(), { runsDir, spawn: boom });
+    expect(r.endReason).toBe("harness_error");
+    expect(r.check).toEqual({ passed: null, exitCode: null, output: "skipped: harness error: boom in spawn" });
+    const rec = JSON.parse(readFileSync(join(runsDir, r.runId, "record.json"), "utf8"));
+    expect(rec.endReason).toBe("harness_error");
+    expect(readFileSync(join(runsDir, r.runId, "stderr.log"), "utf8")).toContain("boom in spawn");
+    const rows = parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"));
+    expect(rows).toHaveLength(2);
+    expect(rows[1][rows[0].indexOf("endReason")]).toBe("harness_error");
+  });
 });
 
 describe("shipped scenarios", () => {

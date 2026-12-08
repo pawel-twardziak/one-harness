@@ -34,7 +34,8 @@ export function writeRunConfig(cfg: RunConfig): string {
   return file;
 }
 
-function loadEnv(envFile: string): Record<string, string> {
+/** Variables from a .env file; variables already set in the process environment win. */
+export function loadEnv(envFile: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (existsSync(envFile)) {
     for (const [k, v] of Object.entries(parseEnv(readFileSync(envFile, "utf8")))) if (v) out[k] = v;

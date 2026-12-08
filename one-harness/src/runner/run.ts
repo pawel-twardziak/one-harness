@@ -13,7 +13,7 @@ import { renderUserMessage } from "../variants/prompt.js";
 import { effectiveLimits, type ContextSpec, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
-import { buildPiInvocation, resolvePiEntry, workdirFor } from "./invocation.js";
+import { buildPiInvocation, loadEnv, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,7 +29,7 @@ export interface RunSpec {
   repeat: number;
   overrides?: { context?: ContextSpec; thinking?: string; limits?: Limits };
 }
-export type EndReason = "completed" | "max_turns" | "max_cost" | "max_minutes" | "pi_error" | "aborted";
+export type EndReason = "completed" | "max_turns" | "max_cost" | "max_minutes" | "pi_error" | "aborted" | "harness_error";
 export interface RunRecord {
   runId: string;
   /** 1-based repeat number (the `<nr>` of the runId). */
@@ -54,6 +54,8 @@ export interface ExecuteOpts {
   tasksDir?: string;
   /** Grace after maxMinutes before the runner kills a Pi that the limits extension did not stop (default 60 s). */
   backstopGraceMs?: number;
+  /** Models available in Pi for the upfront check of runMatrix (default: listPiModels()). */
+  listModels?: () => Set<string> | undefined;
 }
 
 /** How long after maxMinutes the runner waits for the limits extension before it kills Pi itself. */
@@ -119,6 +121,55 @@ function splitModel(model: string): { provider: string; id: string } {
   return { provider: model.slice(0, i), id: model.slice(i + 1) };
 }
 
+/**
+ * The models Pi can use with the current credentials, as "provider/id": `pi --list-models` with the same isolation
+ * flags, the Ollama provider extension and the provider keys from .env that a run gets. Pi lists only providers it has
+ * credentials for. Undefined when Pi could not list them (then only the "provider/id" form is checked).
+ */
+export function listPiModels(): Set<string> | undefined {
+  const r = spawnSync(process.execPath, [
+    resolvePiEntry(), "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
+    "-e", join(ROOT, "src/providers/ollama.ts"), "--list-models",
+  ], { cwd: ROOT, env: { ...process.env, ...loadEnv(join(ROOT, ".env")) }, encoding: "utf8", timeout: 60_000, windowsHide: true });
+  if (r.status !== 0 || typeof r.stdout !== "string") return undefined;
+  const out = new Set<string>();
+  for (const line of r.stdout.split("\n").slice(1)) {
+    const [provider, id] = line.trim().split(/\s+/);
+    if (provider && id) out.add(`${provider}/${id}`);
+  }
+  return out.size > 0 ? out : undefined;
+}
+
+export interface ValidateOpts { tasksDir?: string; listModels?: () => Set<string> | undefined }
+
+/**
+ * Checks every variant (with its overrides), task and model of the given runs before any of them starts, so a typo
+ * cannot end a long matrix part-way. Throws one error that lists every problem.
+ */
+export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): void {
+  const problems = new Set<string>();
+  const attempt = (f: () => void) => { try { f(); } catch (e) { problems.add(e instanceof Error ? e.message : String(e)); } };
+  const seen = new Set<string>();
+  for (const s of specs) {
+    const key = JSON.stringify([s.variant, s.overrides ?? {}]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    attempt(() => validateVariant(applyOverrides(loadVariant(s.variant), s.overrides ?? {})));
+  }
+  for (const t of new Set(specs.map((s) => s.task))) attempt(() => loadTask(t, opts.tasksDir));
+  const wellFormed: string[] = [];
+  for (const m of new Set(specs.map((s) => s.model))) attempt(() => { splitModel(m); wellFormed.push(m); });
+  if (wellFormed.length > 0) {
+    const available = (opts.listModels ?? listPiModels)();
+    for (const m of wellFormed) {
+      if (available && !available.has(m)) {
+        problems.add(`Model "${m}" is not available in Pi (unknown id, or no credentials for the provider); see \`npx pi --list-models\``);
+      }
+    }
+  }
+  if (problems.size > 0) throw new Error(`Invalid run settings, nothing was started:\n  ${[...problems].join("\n  ")}`);
+}
+
 /** Runs the task's check command in the run workspace (5 minute limit). */
 async function runCheck(cmd: string | undefined, cwd: string): Promise<RunRecord["check"]> {
   if (!cmd) return { passed: null, exitCode: null, output: "" };
@@ -169,66 +220,89 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   };
   mkdirSync(cfg.artifactsDir, { recursive: true });
   mkdirSync(cfg.ctxDir, { recursive: true });
-  if (task.workspace) cpSync(task.workspace, cfg.workspaceDir, { recursive: true });
-  else mkdirSync(cfg.workspaceDir, { recursive: true });
-
   const eventsFile = join(runDir, "events.jsonl");
   const stderrFile = join(runDir, "stderr.log");
-  writeFileSync(eventsFile, "");
-  writeFileSync(stderrFile, "");
-
   const started = Date.now();
-  const signal = opts.signal;
-  let exitCode: number | null = null;
-  let spawnFailed = false;
-  let backstopHit = false;
-  const grace = opts.backstopGraceMs ?? BACKSTOP_GRACE_MS;
-  if (!signal?.aborted) {
-    const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
-    const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
-      cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
-    });
-    child.stdin?.on("error", () => {});
-    child.stdin?.end();
-    child.stdout!.on("data", (d: Buffer) => appendFileSync(eventsFile, d));
-    child.stderr!.on("data", (d: Buffer) => appendFileSync(stderrFile, d));
-    const onAbort = () => { if (child.pid) void killTree(child.pid); };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    // Backstop: the limits extension aborts Pi at maxMinutes; if Pi is still running after a grace period
-    // (a hung extension, a blocking tool, Pi ignoring the abort), the runner kills it and records max_minutes.
-    const maxMs = cfg.limits.maxMinutes !== undefined ? cfg.limits.maxMinutes * 60_000 : undefined;
-    const backstop = maxMs === undefined ? undefined : setTimeout(() => {
-      backstopHit = true;
-      appendFileSync(stderrFile, `[runner] Pi did not stop at maxMinutes ${cfg.limits.maxMinutes}; killed after a grace of ${grace} ms\n`);
-      if (child.pid) void killTree(child.pid);
-    }, maxMs + grace);
-    exitCode = await new Promise<number | null>((res) => {
-      child.on("error", (e) => { spawnFailed = true; appendFileSync(stderrFile, `spawn error: ${e.message}\n`); res(null); });
-      child.on("close", (c) => res(c));
-    });
-    clearTimeout(backstop);
-    signal?.removeEventListener("abort", onAbort);
-  }
-  const durationMs = Date.now() - started;
-
-  const events = parseJsonl(readFileSync(eventsFile));
-  let endReason: EndReason;
-  if (signal?.aborted) endReason = "aborted";
-  else {
-    endReason = readLimitReason(cfg.artifactsDir)
-      ?? (backstopHit ? "max_minutes" : undefined)
-      ?? (spawnFailed || exitCode !== 0 || lastRequestFailed(events) ? "pi_error" : "completed");
+  // From here on the run directory exists: whatever throws still leaves a record and a CSV row (harness_error).
+  try {
+    return await runInDir();
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    try { appendFileSync(stderrFile, `[runner] harness error: ${e instanceof Error && e.stack ? e.stack : msg}\n`); } catch { /* best effort */ }
+    let events: unknown[] = [];
+    try { events = existsSync(eventsFile) ? parseJsonl(readFileSync(eventsFile)) : []; } catch { /* no events */ }
+    let version = "unknown";
+    try { version = piVersion(); } catch { /* keep unknown */ }
+    const record: RunRecord = {
+      runId, index, spec, variant, piVersion: version, repoCommit: repoCommit(),
+      authType: authType(model.provider), limits: cfg.limits, endReason: "harness_error",
+      check: { passed: null, exitCode: null, output: `skipped: harness error: ${msg}` },
+      durationMs: Date.now() - started,
+      metrics: computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir }),
+    };
+    writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
+    appendResultRow(join(runsDir, "results.csv"), record);
+    return record;
   }
 
-  const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
-  // The check runs after a Pi error or a limit too (only an operator abort skips it).
-  const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir);
+  async function runInDir(): Promise<RunRecord> {
+    if (task.workspace) cpSync(task.workspace, cfg.workspaceDir, { recursive: true });
+    else mkdirSync(cfg.workspaceDir, { recursive: true });
+    writeFileSync(eventsFile, "");
+    writeFileSync(stderrFile, "");
 
-  const record: RunRecord = {
-    runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),
-    authType: authType(model.provider), limits: cfg.limits, endReason, check, durationMs, metrics,
-  };
-  writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
-  appendResultRow(join(runsDir, "results.csv"), record);
-  return record;
+    const signal = opts.signal;
+    let exitCode: number | null = null;
+    let spawnFailed = false;
+    let backstopHit = false;
+    const grace = opts.backstopGraceMs ?? BACKSTOP_GRACE_MS;
+    if (!signal?.aborted) {
+      const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)));
+      const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
+        cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
+      });
+      child.stdin?.on("error", () => {});
+      child.stdin?.end();
+      child.stdout!.on("data", (d: Buffer) => appendFileSync(eventsFile, d));
+      child.stderr!.on("data", (d: Buffer) => appendFileSync(stderrFile, d));
+      const onAbort = () => { if (child.pid) void killTree(child.pid); };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      // Backstop: the limits extension aborts Pi at maxMinutes; if Pi is still running after a grace period
+      // (a hung extension, a blocking tool, Pi ignoring the abort), the runner kills it and records max_minutes.
+      const maxMs = cfg.limits.maxMinutes !== undefined ? cfg.limits.maxMinutes * 60_000 : undefined;
+      const backstop = maxMs === undefined ? undefined : setTimeout(() => {
+        backstopHit = true;
+        appendFileSync(stderrFile, `[runner] Pi did not stop at maxMinutes ${cfg.limits.maxMinutes}; killed after a grace of ${grace} ms\n`);
+        if (child.pid) void killTree(child.pid);
+      }, maxMs + grace);
+      exitCode = await new Promise<number | null>((res) => {
+        child.on("error", (e) => { spawnFailed = true; appendFileSync(stderrFile, `spawn error: ${e.message}\n`); res(null); });
+        child.on("close", (c) => res(c));
+      });
+      clearTimeout(backstop);
+      signal?.removeEventListener("abort", onAbort);
+    }
+    const durationMs = Date.now() - started;
+
+    const events = parseJsonl(readFileSync(eventsFile));
+    let endReason: EndReason;
+    if (signal?.aborted) endReason = "aborted";
+    else {
+      endReason = readLimitReason(cfg.artifactsDir)
+        ?? (backstopHit ? "max_minutes" : undefined)
+        ?? (spawnFailed || exitCode !== 0 || lastRequestFailed(events) ? "pi_error" : "completed");
+    }
+
+    const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
+    // The check runs after a Pi error or a limit too (only an operator abort skips it).
+    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir);
+
+    const record: RunRecord = {
+      runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),
+      authType: authType(model.provider), limits: cfg.limits, endReason, check, durationMs, metrics,
+    };
+    writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
+    appendResultRow(join(runsDir, "results.csv"), record);
+    return record;
+  }
 }

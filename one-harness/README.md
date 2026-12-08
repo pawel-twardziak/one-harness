@@ -84,8 +84,10 @@ npm run oh -- matrix scenarios/smoke-all.yaml
 one-line summary: run id, end reason, check result, model calls, tool calls, tokens, cost, authType, duration.
 Ctrl+C kills the running Pi, records that run as `aborted`, and starts nothing further.
 
-`matrix <file>` runs variants x models x tasks x repeats, in that nesting order and one run at a time. Scenarios in
-`scenarios/`:
+`matrix <file>` runs variants x models x tasks x repeats, in that nesting order and one run at a time. Before the first
+run, `matrix` and `run` check every variant (with the overrides), task and model; a model must be listed by
+`npx pi --list-models` with the run's credentials (Pi lists only providers it has a login or key for). One error lists
+every problem, and nothing is started. Scenarios in `scenarios/`:
 
 - `smoke-all.yaml`: all 11 variants on the smoke task with `ollama-local/gemma4:12b`.
 - `matrix-2x2.yaml`: `bash-only` and `freehand` on `ollama-local/gemma4:12b` and `anthropic/claude-sonnet-5`.
@@ -119,7 +121,9 @@ self-managed mode). `runs/` is git-ignored.
 
 End reasons: `completed`, `max_turns`, `max_cost`, `max_minutes` (the limits extension aborted Pi; `max_minutes` also
 when Pi was still running 60 s after `maxMinutes` and the runner killed it, noted in `stderr.log`),
-`pi_error` (Pi failed, the final request was rejected, or the process could not start), `aborted` (Ctrl+C).
+`pi_error` (Pi failed, the final request was rejected, or the process could not start), `aborted` (Ctrl+C),
+`harness_error` (the harness itself threw after the run directory was created, e.g. a prompt file could not be read;
+the message is in `stderr.log` and the check output, the check is skipped and the matrix goes on).
 The limits extension stops a run only after a turn that produced tool results, so a run whose final reply lands exactly
 on a limit is `completed`.
 

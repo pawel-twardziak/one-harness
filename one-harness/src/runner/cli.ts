@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { runMatrix } from "./matrix.js";
-import { executeRun, TASKS_DIR, type RunRecord, type RunSpec } from "./run.js";
+import { executeRun, TASKS_DIR, validateRuns, type RunRecord, type RunSpec } from "./run.js";
 import { VARIANTS_DIR } from "../variants/load.js";
 import type { ContextSpec, Limits } from "../variants/schema.js";
 
@@ -66,9 +66,11 @@ async function main(argv: string[]): Promise<number> {
     if (v.thinking) overrides.thinking = v.thinking;
     if (Object.keys(limits).length) overrides.limits = limits;
     const repeats = v.repeats ? Number(v.repeats) : 1;
+    const runSpec: RunSpec = { variant: v.variant, model: v.model, task: v.task, repeat: repeats, overrides };
+    validateRuns([runSpec]);
     for (let n = 1; n <= repeats; n++) {
       if (ac.signal.aborted) break;
-      const r = await executeRun({ variant: v.variant, model: v.model, task: v.task, repeat: repeats, overrides }, { signal: ac.signal, index: n });
+      const r = await executeRun(runSpec, { signal: ac.signal, index: n });
       console.log(summary(r));
     }
     return ac.signal.aborted ? 130 : 0;
