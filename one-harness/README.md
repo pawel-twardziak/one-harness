@@ -35,9 +35,10 @@ There are two ways to give a run access to a cloud provider. Both work, the runn
    `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY`. Variables already set in the process
    environment take precedence. A key makes the provider `api_key`.
 2. **Pi's own login.** Run `pi` once and use `/login` for the provider (OAuth for Anthropic and OpenAI). Pi stores it in
-   `~/.pi/agent/auth.json`. Runs read it from there. The harness never copies it, never reads its values (the runner only
-   looks at the `type` field of a provider's entry), and does not use a separate `--agent-dir`, because a refresh in a
-   copy could invalidate the original token.
+   `~/.pi/agent/auth.json`. Runs in host isolation read it from there: the harness does not copy it or read its values
+   (the runner only looks at the `type` field of a provider's entry), and does not use a separate `--agent-dir`,
+   because a refresh in a copy could invalidate the original token. Runs in docker isolation get a copy of the run's
+   provider entry without its refresh token (see "Docker isolation").
 
 Things to know about this:
 
