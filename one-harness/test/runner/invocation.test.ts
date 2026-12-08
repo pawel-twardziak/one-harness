@@ -2,7 +2,8 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPiInvocation, piProcessEnv, writeRunConfig, workdirFor } from "../../src/runner/invocation.js";
+import { buildPiInvocation, containerRunConfig, dockerExecInvocation, piProcessEnv, writeRunConfig, workdirFor } from "../../src/runner/invocation.js";
+import { renderUserMessage } from "../../src/variants/prompt.js";
 import { applyOverrides, loadVariant } from "../../src/variants/load.js";
 import { toShellPath } from "../../src/core/paths.js";
 import type { RunConfig } from "../../src/core/run-config.js";
@@ -160,5 +161,69 @@ describe("writeRunConfig", () => {
     const p = writeRunConfig(c);
     expect(p).toBe(join(c.runDir, "run-config.json"));
     expect(existsSync(p)).toBe(true);
+  });
+});
+
+describe("buildPiInvocation for a container run", () => {
+  const inContainer = (name: string) => {
+    const host = cfg(name);
+    const c = containerRunConfig(host);
+    const inv = buildPiInvocation(c, renderUserMessage(c.variant, { prompt: "Work in {workdir}." }, workdirFor(c)), {
+      envFile: join(base, "none.env"), container: { hostRunDir: host.runDir },
+    });
+    return { host, c, inv };
+  };
+
+  it("containerRunConfig uses the container paths and Pi from the image", () => {
+    const c = containerRunConfig(cfg("pi-default"));
+    expect(c).toMatchObject({ runDir: "/oh-run", workspaceDir: "/work", artifactsDir: "/oh-run/artifacts", ctxDir: "/oh-run/ctx" });
+    expect(c.piEntry).toMatch(/^\/oh\/node_modules\/@earendil-works\/pi-coding-agent\/dist\/bundle\/cli\.js$/);
+  });
+
+  for (const name of ["freehand", "pi-default", "ms-python", "ms-nlsearch"]) {
+    it(`${name}: container paths only, files written to the host run dir`, () => {
+      const { host, inv } = inContainer(name);
+      const a = inv.args;
+      for (const arg of a) expect(arg).not.toContain("\\");
+      expect(inv.command).toBe("node");
+      expect(a[0]).toMatch(/^\/oh\/node_modules\//);
+      for (const e of ext(a)) expect(e).toMatch(/^\/oh\/src\//);
+      expect(opt(a, "--session-dir")).toBe("/oh-run/session");
+      expect(inv.env.ONE_HARNESS_RUN_CONFIG).toBe("/oh-run/run-config.json");
+      const written = JSON.parse(readFileSync(join(host.runDir, "run-config.json"), "utf8"));
+      expect(written).toMatchObject({ workspaceDir: "/work", ctxDir: "/oh-run/ctx" });
+      for (const flag of ["--system-prompt", "--append-system-prompt"]) {
+        if (!a.includes(flag)) continue;
+        const p = opt(a, flag);
+        expect(p.startsWith("/oh-run/")).toBe(true);
+        expect(existsSync(join(host.runDir, p.slice("/oh-run/".length)))).toBe(true);
+      }
+      // Only variants with a user_template ({workdir}) name the workspace in the first message.
+      if (name.startsWith("ms-")) expect(a[a.length - 1]).toContain("/work");
+    });
+  }
+
+  it("freehand: the prompt names the transcript at its container path", () => {
+    const { host, inv } = inContainer("freehand");
+    expect(opt(inv.args, "--system-prompt")).toBe("/oh-run/system-prompt.md");
+    expect(readFileSync(join(host.runDir, "system-prompt.md"), "utf8")).toContain("/oh-run/ctx/transcript.json");
+  });
+});
+
+describe("dockerExecInvocation", () => {
+  it("runs node in the container in /work with the invocation's variables and only the run's provider key", () => {
+    const inv = { command: "node", args: ["/oh/pi.js", "--mode", "json", "msg"], env: { ONE_HARNESS_RUN_CONFIG: "/oh-run/run-config.json" }, cwd: "/work", keepKey: "ANTHROPIC_API_KEY" };
+    const d = dockerExecInvocation("n", inv, { ANTHROPIC_API_KEY: "k", OPENAI_API_KEY: "o" });
+    expect(d.command).toBe("wsl.exe");
+    expect(d.args.slice(0, 9)).toEqual(["-d", "Ubuntu-24.04", "--exec", "docker", "exec", "-i", "-w", "/work", "-e"]);
+    expect(d.args).toContain("ONE_HARNESS_RUN_CONFIG=/oh-run/run-config.json");
+    expect(d.args).toContain("ANTHROPIC_API_KEY=k");
+    expect(d.args.join(" ")).not.toContain("OPENAI_API_KEY");
+    expect(d.args.slice(-6)).toEqual(["n", "node", "/oh/pi.js", "--mode", "json", "msg"]);
+    expect(d.env).toEqual({});
+  });
+  it("passes no key when the run's provider has none set", () => {
+    const inv = { command: "node", args: ["x"], env: {}, cwd: "/work", keepKey: "ANTHROPIC_API_KEY" };
+    expect(dockerExecInvocation("n", inv, {}).args.join(" ")).not.toContain("ANTHROPIC_API_KEY");
   });
 });

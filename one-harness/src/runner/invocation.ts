@@ -5,10 +5,11 @@
 // No --agent-dir: it would need a copy of auth.json (OAuth refresh in a copy can invalidate the
 // original), so the user's agent dir stays in use for logins only.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseEnv } from "node:util";
 import { toShellPath } from "../core/paths.js";
+import { CONTAINER, wslDocker } from "./docker.js";
 import { PROC_TAG_VAR } from "../core/process.js";
 import { PROVIDER_KEY_VARS, withoutProviderKeys } from "../core/provider-keys.js";
 import type { RunConfig } from "../core/run-config.js";
@@ -36,11 +37,48 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 /** Shape of an image content element in a Pi message (docs/pi-api-notes.md); shown to the model as {image_part}. */
 export const IMAGE_PART = '{"type": "image", "data": "<base64 data, no data: prefix>", "mimeType": "image/png"}';
 
+const PI_PACKAGE = "node_modules/@earendil-works/pi-coding-agent";
+
+/** Pi's `bin` path inside its package, as written in its package.json (forward slashes). */
+function piBin(): string {
+  const bin = (JSON.parse(readFileSync(join(ROOT, PI_PACKAGE, "package.json"), "utf8")) as { bin: Record<string, string> | string }).bin;
+  return typeof bin === "string" ? bin : bin.pi;
+}
+
 /** Pi's CLI entry from the pinned dependency in node_modules (never a global `pi`). */
 export function resolvePiEntry(): string {
-  const pkgDir = join(ROOT, "node_modules/@earendil-works/pi-coding-agent");
-  const bin = (JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8")) as { bin: Record<string, string> | string }).bin;
-  return join(pkgDir, typeof bin === "string" ? bin : bin.pi);
+  return join(ROOT, PI_PACKAGE, piBin());
+}
+
+/**
+ * The run config as the container sees it (docker isolation): the run directory at /oh-run, the workspace at /work and
+ * Pi from the image's node_modules (same version: the image runs `npm ci` on this package-lock.json).
+ */
+export function containerRunConfig(cfg: RunConfig): RunConfig {
+  const runDir = CONTAINER.runDir;
+  return {
+    ...cfg,
+    runDir,
+    workspaceDir: CONTAINER.work,
+    artifactsDir: posix.join(runDir, "artifacts"),
+    ctxDir: posix.join(runDir, "ctx"),
+    piEntry: posix.join(CONTAINER.root, PI_PACKAGE, piBin()),
+  };
+}
+
+/**
+ * Runs the invocation's `node <args>` in the container `name` with `docker exec`, in /work. The container gets only the
+ * invocation's own variables and the run's provider key (from hostEnv), as `-e` options.
+ */
+export function dockerExecInvocation(name: string, inv: PiInvocation, hostEnv: Record<string, string | undefined> = process.env): PiInvocation {
+  const env: Record<string, string> = { ...inv.env };
+  const key = inv.keepKey ? hostEnv[inv.keepKey] : undefined;
+  if (inv.keepKey && key) env[inv.keepKey] = key;
+  const { command, args } = wslDocker([
+    "exec", "-i", "-w", CONTAINER.work, ...Object.entries(env).flatMap(([k, v]) => ["-e", `${k}=${v}`]), name, inv.command, ...inv.args,
+  ]);
+  // cwd only for wsl.exe on the host.
+  return { command, args, env: {}, cwd: ROOT };
 }
 
 export function writeRunConfig(cfg: RunConfig): string {
@@ -75,11 +113,28 @@ export function workdirFor(cfg: RunConfig): string {
 export function buildPiInvocation(
   cfg: RunConfig,
   userMessage: string,
-  opts: { extraExtensions?: string[]; promptOverride?: string; envFile?: string; procTag?: string } = {},
+  opts: {
+    extraExtensions?: string[]; promptOverride?: string; envFile?: string; procTag?: string;
+    /**
+     * Docker isolation: `cfg` holds container paths (containerRunConfig). The files Pi reads are written into
+     * hostRunDir, the host side of /oh-run, and named by their container paths; Pi is the image's `node`.
+     */
+    container?: { hostRunDir: string };
+  } = {},
 ): PiInvocation {
   const v = cfg.variant;
-  const configFile = writeRunConfig(cfg);
-  const src = (f: string) => join(ROOT, f);
+  const box = opts.container;
+  // Container paths are POSIX paths, also when the runner runs on Windows.
+  const pjoin = box ? posix.join : join;
+  /** Writes a file Pi reads and returns its path as Pi sees it. */
+  const writeForPi = (name: string, text: string): string => {
+    if (!box) { mkdirSync(cfg.runDir, { recursive: true }); writeFileSync(join(cfg.runDir, name), text); return join(cfg.runDir, name); }
+    mkdirSync(box.hostRunDir, { recursive: true });
+    writeFileSync(join(box.hostRunDir, name), text);
+    return posix.join(cfg.runDir, name);
+  };
+  const configFile = box ? writeForPi("run-config.json", JSON.stringify(cfg, null, 2)) : writeRunConfig(cfg);
+  const src = (f: string) => pjoin(box ? CONTAINER.root : ROOT, f);
 
   const builtin = v.tools.filter((t) => (BUILTIN_TOOLS as readonly string[]).includes(t));
   const modules = v.tools.filter((t): t is ModuleName => t in MODULES);
@@ -90,13 +145,13 @@ export function buildPiInvocation(
   exts.push(...(opts.extraExtensions ?? []));
 
   const args = [
-    resolve(cfg.piEntry || resolvePiEntry()),
+    box ? cfg.piEntry : resolve(cfg.piEntry || resolvePiEntry()),
     "--mode", "json",
     "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
   ];
   if (cfg.model.provider) args.push("--provider", cfg.model.provider);
   if (cfg.model.id) args.push("--model", cfg.model.id);
-  args.push("--session-dir", join(cfg.runDir, "session"));
+  args.push("--session-dir", pjoin(cfg.runDir, "session"));
   for (const e of exts) args.push("-e", e);
 
   // Tools: the allowlist holds the built-ins plus the tool names the modules register.
@@ -108,24 +163,20 @@ export function buildPiInvocation(
   if (thinking) args.push("--thinking", thinking);
 
   const prompt = assemblePrompt(v, {
-    transcript_path: toShellPath(join(cfg.ctxDir, "transcript.json")),
+    transcript_path: toShellPath(pjoin(cfg.ctxDir, "transcript.json")),
     image_part: IMAGE_PART,
     workdir: workdirFor(cfg),
   });
   if (opts.promptOverride !== undefined || prompt.kind === "replace") {
-    const file = join(cfg.runDir, "system-prompt.md");
-    writeFileSync(file, opts.promptOverride ?? (prompt as { text: string }).text);
-    args.push("--system-prompt", file);
+    args.push("--system-prompt", writeForPi("system-prompt.md", opts.promptOverride ?? (prompt as { text: string }).text));
   } else if (prompt.append) {
-    const file = join(cfg.runDir, "system-prompt-append.md");
-    writeFileSync(file, prompt.append);
-    args.push("--append-system-prompt", file);
+    args.push("--append-system-prompt", writeForPi("system-prompt-append.md", prompt.append));
   }
 
   args.push(userMessage);
   const keepKey = PROVIDER_KEY_VARS[cfg.model.provider];
   return {
-    command: process.execPath,
+    command: box ? "node" : process.execPath,
     args,
     keepKey,
     // The process tag (default: the run id) is inherited by everything Pi starts, so the run's processes can be found
