@@ -1,0 +1,263 @@
+# one-harness
+
+A thin experiment layer on top of the [Pi](https://github.com/earendil-works/pi) coding agent (pinned to 1.8.0 in
+`node_modules`). It lets you compare how models behave under different harness variants: a different tool set, a
+different system prompt and a different way of managing context. Variants reproduce harnesses from three sources
+(Schmid's talk "I deleted 90 percent of my harness", the Microsoft "Devil Is in the Interface" study, and Freehand), as
+far as Pi's loop allows. Every deviation from an original is listed in the variant's `deviations` field.
+
+Pi is not forked or patched. Everything works through Pi's extension API, CLI flags and config files. The runner always
+starts the Pi from `node_modules`, never a global `pi`.
+
+## Requirements
+
+- Windows (native) with Node >= 22.19.
+- Git Bash at `C:/Program Files/Git`. Pi runs the model's `bash` tool through it, and so do the `bash` tools of this
+  project.
+- For local models: [Ollama](https://ollama.com) on `http://localhost:11434` with the models you want pulled.
+- For cloud models: a provider key or a Pi login (see below).
+
+## Install
+
+```sh
+cd one-harness
+npm install
+npm test                 # unit tests, never calls a model
+npm run test:integration # real-model tests, see "Tests"
+```
+
+## Credentials
+
+There are two ways to give a run access to a cloud provider. Both work, the runner reports which one was used in the
+`authType` column.
+
+1. **Keys in `.env`.** Copy `.env.example` to `.env` (git-ignored) and fill the keys you have: `OPENAI_API_KEY`,
+   `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `OLLAMA_API_KEY`. Variables already set in the process
+   environment take precedence. A key makes the provider `api_key`.
+2. **Pi's own login.** Run `pi` once and use `/login` for the provider (OAuth for Anthropic and OpenAI). Pi stores it in
+   `~/.pi/agent/auth.json`. Runs read it from there. The harness never copies it, never reads its values (the runner only
+   looks at the `type` field of a provider's entry), and does not use a separate `--agent-dir`, because a refresh in a
+   copy could invalidate the original token.
+
+Things to know about this:
+
+- **Do not use the global `pi` with an OAuth provider while harness runs are in progress.** Both refresh the same token
+  in `~/.pi/agent/auth.json`.
+- **`~/.pi/agent/settings.json` is still read by Pi** (default provider and model and so on). Runs pass explicit
+  provider, model, tool and prompt flags, and switch off extensions, skills, prompt templates, context files
+  (`AGENTS.md`) and MCP, but other settings in that file can leak into a run.
+- **Cost for OAuth providers is notional.** For an Anthropic or OpenAI login Pi still prices the tokens at list
+  prices. Nothing is charged; the run uses the subscription's limits. `authType = oauth` in the CSV marks such rows.
+  Only `authType = api_key` rows are real spend.
+- **There is no sandbox.** The model runs commands on your machine, in a copy of the task workspace under
+  `runs/<runId>/workspace`, but nothing stops a command from touching other paths. Use only models and tasks you
+  would let run in your user account.
+
+## Models
+
+Pi's built-in providers (Anthropic, OpenAI, Google, xAI and so on) are addressed as `provider/id`; list them with
+`npx pi --list-models <provider>` from this directory. The models Pi does not know are in `models/models.json`, in the
+shape of Pi's own `models.json`:
+
+- `ollama-local` (`http://localhost:11434/v1`): registered always. Add a model by appending an entry with `id`, `name`,
+  `reasoning`, `input`, `contextWindow`, `maxTokens` and `cost` (zeros for local).
+- `ollama-cloud` (`https://ollama.com/v1`): registered only when `OLLAMA_API_KEY` is set and the `models` array is not
+  empty. It starts empty. List what your account offers with
+  `curl -H "Authorization: Bearer $OLLAMA_API_KEY" https://ollama.com/v1/models` and add each model as an entry in the
+  same shape.
+
+`src/providers/ollama.ts` registers these through `pi.registerProvider`; nothing is written to `~/.pi/agent/`. Use the
+result as `--model ollama-local/gemma4:12b` or `ollama-cloud/<id>`. `npm run oh -- list` prints variants, the models from
+this file and tasks.
+
+## Running
+
+```sh
+npm run oh -- list
+npm run oh -- run --variant freehand --model ollama-local/gemma4:12b --task smoke
+npm run oh -- run --variant one-tool --model anthropic/claude-sonnet-5 --task smoke --context self-managed --max-turns 40
+npm run oh -- matrix scenarios/smoke-all.yaml
+```
+
+`run` options: `--variant`, `--model`, `--task` (required); `--repeats N`; `--context pi|self-managed`,
+`--compaction true|false`; `--thinking <level>`; `--max-turns N`, `--max-cost USD`, `--max-minutes N`. Each run prints a
+one-line summary: run id, end reason, check result, model calls, tool calls, tokens, cost, authType, duration.
+Ctrl+C kills the running Pi, records that run as `aborted`, and starts nothing further.
+
+`matrix <file>` runs variants x models x tasks x repeats, in that nesting order and one run at a time. Scenarios in
+`scenarios/`:
+
+- `smoke-all.yaml`: all 11 variants on the smoke task with `ollama-local/gemma4:12b`.
+- `matrix-2x2.yaml`: `bash-only` and `freehand` on `ollama-local/gemma4:12b` and `anthropic/claude-sonnet-5`.
+- `self-managed-cloud.yaml`: `one-tool` with the `self-managed` context override on Sonnet.
+
+A scenario file:
+
+```yaml
+variants: [bash-only, freehand]
+models: [ollama-local/gemma4:12b, anthropic/claude-sonnet-5]
+tasks: [smoke]
+repeats: 1
+overrides:                      # optional, applied to every run
+  context: { mode: self-managed, compaction: false }
+  thinking: high
+  limits: { maxTurns: 40, maxCostUsd: 1, maxMinutes: 10 }
+```
+
+### How a run goes
+
+1. The task's `workspace` directory is copied to `runs/<runId>/workspace`, and Pi starts there with `--mode json`.
+2. Pi's stdout (JSON events) goes to `events.jsonl`, stderr to `stderr.log`.
+3. When Pi exits, the runner computes metrics from the events, runs the task's `check` command in the workspace
+   (Git Bash, 5 minute timeout), writes `record.json` and appends a row to `runs/results.csv`.
+4. A run that ends in a Pi error, a limit or a crash still gets a record, a row and a `check`. Only an operator abort
+   (`aborted`) skips the `check`.
+
+Other files in a run directory: `run-config.json` (what the extensions read), `system-prompt.md` (or
+`system-prompt-append.md`), `session/` (Pi's session files), `artifacts/` (for example `limit.json` and saved full outputs) and `ctx/` (`transcript.json` and `edits.jsonl` in
+self-managed mode). `runs/` is git-ignored.
+
+End reasons: `completed`, `max_turns`, `max_cost`, `max_minutes` (the limits extension aborted Pi),
+`pi_error` (Pi failed, the final request was rejected, or the process could not start), `aborted` (Ctrl+C).
+The default limits when nothing sets them are 150 turns and 30 minutes; there is no default cost cap.
+
+## Variants
+
+A variant is a file in `variants/<name>.yaml`:
+
+```yaml
+extends: ms-bashonly          # optional: start from another variant; fields below replace the parent's
+source: where the original comes from
+deviations:                   # every difference from the original, listed (appended to the parent's)
+  - "..."
+tools: [trae-bash, atomic]    # Pi built-ins (read, bash, edit, write, grep, find, ls) and/or module names
+prompt: ms-trae-bashonly.md   # a file in prompts/, or pi-default for Pi's own system prompt
+context: {mode: pi, compaction: true}   # mode: pi | self-managed; the plain string `self-managed` also works
+settings: {thinking: high}    # optional
+limits: {maxTurns: 200}       # optional: maxTurns, maxCostUsd, maxMinutes
+user_template: |              # optional first message, placeholders {task} and {workdir}
+  ...
+```
+
+The `context.compaction` default is true for `pi` and false for `self-managed`. A variant with `tools` empty, an unknown
+tool, a tool-name clash, or a prompt that needs a context mode the variant lacks fails validation, naming the variant.
+
+The 11 starting variants:
+
+| Variant | Tools | Context |
+| --- | --- | --- |
+| `pi-default` | Pi's `read`, `bash`, `edit`, `write` | pi |
+| `bash-only` | Pi's built-in `bash` only | pi |
+| `one-tool` | Schmid's one `bash` tool | pi |
+| `one-tool-media` | Schmid's `bash` and `view_media` | pi |
+| `freehand` | Freehand's `bash` and its prompt | self-managed, compaction off |
+| `ms-bashonly` | Trae's `bash` | pi |
+| `ms-atomic` | Trae's `bash` and the atomic file tools | pi |
+| `ms-scratchpad` | Trae's `bash` and `scratchpad` | pi |
+| `ms-hypotrack` | Trae's `bash` and `hypotheses_tracking` | pi |
+| `ms-nlsearch` | Trae's `bash` and `find_code_context` (runs a subagent) | pi |
+| `ms-python` | one `python` tool, no bash | pi |
+
+The model-visible texts (prompts, tool names and descriptions, tool messages, `[harness]` notes) are taken verbatim
+from the original sources where they exist; prompt files in `prompts/` carry a YAML header with `source` and `license`
+(MIT), and the variant lists what had to differ.
+
+Self-managed mode (`context.mode: self-managed`) gives the model a `transcript.json` it can edit to rewrite its own
+history; `src/context/self-managed.ts` adopts valid edits through Pi's `context` hook and reverts a rejected one. It
+appends a status line each turn and writes every adopted edit to `ctx/edits.jsonl` (the `contextEdits` metric).
+Variants that do not carry the context paragraphs in their prompt get `prompts/fragments/self-managed.md` added.
+
+### Windows specifics
+
+- Variants with a bash tool show the model the workdir and file paths in Git Bash form (`/c/Users/...`).
+  Python or Node started by the model are native Windows programs and do not understand `/c/...` paths; models lose
+  turns on this (observed). `ms-python` has no bash, so it is given `C:/...` paths instead.
+- The `ms-*` variants keep Trae's original `bash` interface: `restart` is required and nullable, and `restart` wins over
+  `command`. Weak tool-callers misuse it (for example `restart: true` on every call, which restarts the shell and never
+  runs the command), and those runs fail the `check` through no fault of the harness. This is left as in the original on
+  purpose.
+
+## Tasks
+
+A task is `tasks/<name>/task.yaml`:
+
+```yaml
+prompt: |
+  What the model is told. Used as the first message (or {task} in a variant's user_template).
+workspace: workspace      # directory (relative to the task) copied into the run; optional
+check: test "$(tr -d ' \r\n' < sum.txt)" = "100"   # Git Bash command run in the workspace; exit 0 = pass; optional
+limits: {maxTurns: 30, maxMinutes: 10}
+```
+
+`tasks/smoke` is the only task: sum the integers in `input.txt` into `sum.txt`. It is a smoke test of the variants,
+not a benchmark.
+
+## Adding a variant or a module
+
+A new variant made of existing parts is a new YAML file in `variants/`, no code. Check it with
+`npm run oh -- list` and a `run`.
+
+A new tool is a new module:
+
+1. Write `src/tools/<name>.ts`: a Pi extension (`export default function (pi: ExtensionAPI)`) that calls
+   `pi.registerTool({ name, description, parameters, execute })`. Read run settings with `loadRunConfig()` from
+   `src/core/run-config.ts` (it falls back to defaults when no runner started Pi). Helpers for Git Bash, output
+   truncation and process control are in `src/core/`.
+2. Register it in `MODULES` in `src/variants/schema.ts` with its file and the tool names it registers.
+3. Put the file's source, license and any deviation from the original in a comment and in the variant's `deviations`.
+4. Add a unit test in `test/tools/` and list the module in a variant's `tools`.
+
+A new context mode or limit goes through a Pi extension in `src/context/` or `src/limits/`, wired in
+`buildPiInvocation` (`src/runner/invocation.ts`).
+
+## Using the extensions without the runner
+
+The extensions are plain Pi extensions, so they work in an ordinary Pi session, for example:
+
+```sh
+npx pi -e src/tools/freehand-bash.ts -e src/context/self-managed.ts -e src/context/compaction-off.ts
+```
+
+Without `ONE_HARNESS_RUN_CONFIG` they use defaults: the current directory as workspace, `.one-harness/` for artifacts and
+the transcript. You supply the system prompt yourself (`--system-prompt prompts/freehand.md` is the original text
+including its header; the runner strips the header and fills `{transcript_path}`, `{image_part}` and `{workdir}`), so
+the runner stays the reliable way to get an exact variant. This usage is not covered by tests.
+
+## Results
+
+`runs/results.csv` has one row per run. Columns:
+
+| Column | Meaning |
+| --- | --- |
+| `runId` | timestamp, variant, model, task, repeat index |
+| `variant`, `model`, `task`, `repeat` | what ran; `repeat` is the index within the repeats |
+| `context` | `pi`, `self-managed`, with `/no-compaction` when compaction is off |
+| `thinking` | thinking level if the variant sets one |
+| `piVersion`, `repoCommit` | Pi version and the git commit of this repo |
+| `authType` | `oauth`, `api_key` or `none` (local models); decides whether `costUsd` is real |
+| `endReason` | see "How a run goes" |
+| `checkPassed`, `checkExitCode` | result of the task's `check`; empty if there was none or the run was aborted |
+| `durationMs` | wall time of the Pi process |
+| `modelCalls`, `toolCalls`, `toolCallsByName` | model requests; tool calls in total and as JSON by tool name |
+| `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens` | from Pi's usage data |
+| `costUsd` | Pi's total cost; notional for OAuth, zero for local |
+| `subagentTokens`, `subagentCostUsd` | the `find_code_context` subagent, counted apart from the main agent |
+| `maxContextTokens` | largest context seen in one request |
+| `toolTimeMs` | total time spent executing tools |
+| `shellCommands`, `bashCalls` | shell commands, approximated by splitting on `&&`, `||`, `;`, `|` and newlines outside quotes, and the bash calls they came from |
+| `contextEdits` | adopted edits of `transcript.json` (self-managed) |
+
+A cell with a comma, a quote or a line break is quoted as in RFC 4180; the file stays parseable after an abort.
+`runs/<runId>/record.json` holds the same data plus the check output.
+
+## Tests
+
+- `npm test`: unit tests, no model calls. `npx tsc --noEmit` type-checks.
+- `npm run test:integration`: tests with real models, mostly local Ollama, with a long timeout. Some call
+  `anthropic/claude-sonnet-5` through the Pi OAuth login (self-managed mode, `OH_SM_MODEL` overrides the model). They
+  need Ollama running and the models pulled. `smoke-all.itest.ts` runs `scenarios/smoke-all.yaml` and prints each
+  variant's check result without asserting it: a weak model may fail the task, which is not a harness bug.
+  Observed model weaknesses are in `docs/pi-api-notes.md`.
+
+Pi API facts verified against 1.8.0 (event shapes, the `context` hook, usage, error handling) are in
+`docs/pi-api-notes.md`.

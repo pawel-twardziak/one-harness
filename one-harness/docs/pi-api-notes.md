@@ -125,3 +125,20 @@ ImageContent { type: "image"; data: string /* base64, no data: prefix */; mimeTy
 - **Paths.** The prompt's `/c/...` transcript path works in Git Bash (`cat`, `wc`, redirections), but Windows-native
   `python`/`node` launched from bash do not resolve `/c/...` inside their own code; the models needed 2-6 turns to
   switch to `C:/...` paths or pass the path as an argument.
+
+## Model weaknesses seen in smoke runs (Task 14, 2026-12-08)
+
+These are model behaviour, not harness bugs; the traced events show the harness did what the tool schema said.
+Smoke task, `ollama-local/gemma4:12b`, one run per variant (`scenarios/smoke-all.yaml`).
+
+| Variant | Model | Reason |
+| --- | --- | --- |
+| ms-bashonly (check fail, completed after 12 calls) | gemma4:12b | Sent `"restart": true` on every `bash` call. Trae's schema makes `restart` required and nullable and `restart` wins over `command`, so every call returned "tool has been restarted." and no command ran. The model then guessed the contents of the files and never wrote `sum.txt`. |
+| ms-scratchpad (check fail, max_turns 30) | gemma4:12b | Same `restart: true` on every `bash` call. It never called `scratchpad`. |
+| ms-atomic (check fail, max_turns 30) | gemma4:12b | Same `restart: true` on the `bash` calls (17 of 30 calls); the atomic tools it used (`view_tool`, `file_create_tool`) ran, but it kept trying to run a script it wrote through the restarting `bash`. |
+| ms-hypotrack, ms-nlsearch (check pass) | gemma4:12b | Passed, but never called `hypotheses_tracking` or `find_code_context` (all calls were `bash`), so these runs exercise the prompt and bash only. Gemma rarely calls these optional tools. |
+
+ms-python, one-tool, one-tool-media, bash-only, pi-default and freehand passed `check` with the same model. The two
+Anthropic cells in `matrix-2x2.yaml` (`bash-only`, `freehand`) and a `one-tool` run with `context: self-managed`
+(`scenarios/self-managed-cloud.yaml`) on `anthropic/claude-sonnet-5` all passed; the last made no transcript edit
+(no `ctx/edits.jsonl`), the edit paths were exercised in Task 9.

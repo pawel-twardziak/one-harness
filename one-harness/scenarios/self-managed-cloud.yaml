@@ -1,0 +1,8 @@
+# one-tool with the self-managed context mode (scenario override) on a cloud model, smoke task.
+# The second self-managed variant besides freehand, as required by the spec's verification section.
+variants: [one-tool]
+models: [anthropic/claude-sonnet-5]
+tasks: [smoke]
+repeats: 1
+overrides:
+  context: { mode: self-managed }
