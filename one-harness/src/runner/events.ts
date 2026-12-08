@@ -28,6 +28,19 @@ export function parseJsonl(buf: Buffer): unknown[] {
 }
 
 /**
+ * Pi in --mode json exits 0 even when its last request failed. A run whose final assistant message has
+ * stopReason "error" ended on that failure; an error followed by more model calls (e.g. the self-managed
+ * revert continuing the run) does not count.
+ */
+export function lastRequestFailed(events: unknown[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as { type?: string; message?: { role?: string; stopReason?: string } } | null;
+    if (e?.type === "message_end" && e.message?.role === "assistant") return e.message.stopReason === "error";
+  }
+  return false;
+}
+
+/**
  * totalTokens and costUsd include subagent usage (it is also reported separately in `subagent`).
  * The input/output/cache breakdown and maxContextTokens are parent-only: subagent-usage.jsonl holds
  * a single `tokens` figure per record.

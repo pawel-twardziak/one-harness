@@ -117,7 +117,7 @@ function readSnippet(file: string, start: number, end: number): string | null {
 
 /**
  * _pretty_print_as_agent_results (the part after final_output): the merged spans, each as a ContextID block with
- * the file's lines as `cat -n` prints them. A span whose file cannot be read is left out. `workdir` is the task's
+ * the file's lines as `cat -n` prints them. A span whose file cannot be read is left out (deviation: the original keeps it, its snippet being the `cat: ...: No such file` message). `workdir` is the task's
  * workspace; file names in the output are absolute Git Bash paths, as the original's are absolute container paths.
  */
 export function renderSnippets(spans: ContextSpan[], workdir: string): string {
@@ -162,7 +162,7 @@ Any arg left as None is not changed.
 
 Returns ALL contexts as a string.`;
 
-/** What the Agents SDK returns to the model when a tool raises (default_tool_error_function). */
+/** The prefix the Agents SDK puts on a tool error (default_tool_error_function). Deviation: the original reports a pydantic ValidationError after the prefix and a failed record still consumes an id; here the message is ours and nothing is consumed. */
 const toolError = (msg: string) => `An error occurred while running the tool. Please try again. Error: ${msg}`;
 const isRec = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: {} });

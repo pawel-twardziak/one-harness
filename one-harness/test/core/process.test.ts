@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeOutput, spawnShell, killTree } from "../../src/core/process.js";
@@ -119,4 +120,25 @@ describe("spawnShell long and literal commands", () => {
       expect(r.stdout).toBe("real\n");
     });
   });
+});
+
+describe("killTree from a non-msys root", () => {
+  it("kills node -> Git Bash -> sleep (msys children of a Windows process)", async () => {
+    const sleeps = async () => {
+      const ps = spawnShell("ps -ef | grep 'sleep 4217' | grep -vc grep || true", { cwd: process.cwd() });
+      const chunks: Buffer[] = [];
+      ps.stdout!.on("data", (c) => chunks.push(c));
+      await new Promise((r) => ps.on("close", r));
+      return Number(decodeOutput(Buffer.concat(chunks)).trim());
+    };
+    const script = `const {spawn}=require("child_process");spawn("C:/Program Files/Git/usr/bin/bash.exe",["-c","sleep 4217 & sleep 4217; wait"],{stdio:"ignore"});setInterval(()=>{},1000);`;
+    const node = spawn(process.execPath, ["-e", script], { stdio: "ignore", windowsHide: true });
+    for (let i = 0; i < 40 && (await sleeps()) < 2; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(await sleeps()).toBeGreaterThanOrEqual(2);
+    const closed = new Promise((r) => node.on("exit", r));
+    await killTree(node.pid!);
+    await closed;
+    for (let i = 0; i < 20 && (await sleeps()) > 0; i++) await new Promise((r) => setTimeout(r, 250));
+    expect(await sleeps()).toBe(0);
+  }, 30_000);
 });

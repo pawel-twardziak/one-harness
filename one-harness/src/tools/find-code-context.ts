@@ -12,9 +12,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { killTree } from "../core/process.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
-import { computeMetrics, parseJsonl } from "../runner/events.js";
+import { computeMetrics, lastRequestFailed, parseJsonl } from "../runner/events.js";
 import { buildPiInvocation, resolvePiEntry } from "../runner/invocation.js";
-import { lastRequestFailed } from "../runner/run.js";
 import { renderSnippets, type ContextSpan } from "./record-context.js";
 import { traeResultText } from "./trae-bash.js";
 

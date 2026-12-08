@@ -55,17 +55,31 @@ function run(file: string, args: string[]): Promise<string> {
   });
 }
 
+/** Windows PIDs of the process and all its Windows-side descendants (parent links from Win32_Process). */
+async function windowsSubtree(pid: number): Promise<number[]> {
+  const out = await run("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-Command",
+    "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
+  ]);
+  const children = new Map<number, number[]>();
+  for (const l of out.split("\n")) {
+    const m = /^(\d+) (\d+)/.exec(l.trim());
+    if (m) children.set(Number(m[2]), [...(children.get(Number(m[2])) ?? []), Number(m[1])]);
+  }
+  const all = [pid];
+  for (let i = 0; i < all.length; i++) for (const c of children.get(all[i]) ?? []) if (!all.includes(c)) all.push(c);
+  return all;
+}
+
 /**
- * Windows PIDs of all msys descendants of the process with the given Windows PID.
+ * Windows PIDs of all msys descendants of the processes with the given Windows PIDs (one `ps` call).
  * taskkill /T alone misses them: msys children (e.g. sleep.exe) are not linked to
  * their parent in the Windows process tree.
  */
-async function msysDescendants(winPid: number): Promise<number[]> {
+async function msysDescendants(winPids: number[]): Promise<number[]> {
   const out = await run(PS, []);
   const rows = out.split("\n").slice(1).map((l) => l.trim().split(/\s+/)).filter((c) => c.length >= 4 && /^\d+$/.test(c[0]));
-  const root = rows.find((c) => Number(c[3]) === winPid);
-  if (!root) return [];
-  const seen = new Set<string>([root[0]]);
+  const seen = new Set<string>(rows.filter((c) => winPids.includes(Number(c[3]))).map((c) => c[0]));
   const wins: number[] = [];
   for (let grew = true; grew; ) {
     grew = false;
@@ -76,9 +90,15 @@ async function msysDescendants(winPid: number): Promise<number[]> {
   return wins;
 }
 
+/**
+ * Kills the process and everything below it. On Windows the Windows subtree is collected first (the root may be a
+ * non-msys program such as node whose msys children, e.g. bash and its sleep, taskkill /T cannot see), then the msys
+ * descendants of every process in it, and all of them are killed.
+ */
 export async function killTree(pid: number): Promise<void> {
   if (process.platform === "win32") {
-    const all = [pid, ...(await msysDescendants(pid))];
+    const sub = await windowsSubtree(pid);
+    const all = [...new Set([...sub, ...(await msysDescendants(sub))])];
     await run("taskkill", [...all.flatMap((p) => ["/PID", String(p)]), "/T", "/F"]);
     return;
   }

@@ -12,7 +12,8 @@ import { effectiveLimits } from "../limits/limits.js";
 import { applyOverrides, loadVariant, validateVariant } from "../variants/load.js";
 import { renderUserMessage } from "../variants/prompt.js";
 import type { ContextSpec, Limits, ResolvedVariant } from "../variants/schema.js";
-import { computeMetrics, parseJsonl, type RunMetrics } from "./events.js";
+import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
+export { lastRequestFailed };
 import { buildPiInvocation, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
 
@@ -122,19 +123,6 @@ async function runCheck(cmd: string | undefined, cwd: string): Promise<RunRecord
   clearTimeout(timer);
   const output = decodeOutput(Buffer.concat(chunks)) + (timedOut ? "\n[check timed out after 5 minutes]" : "");
   return { passed: code === 0, exitCode: code, output };
-}
-
-/**
- * Pi in --mode json exits 0 even when its last request failed. A run whose final assistant message has
- * stopReason "error" ended on that failure; an error followed by more model calls (e.g. the self-managed
- * revert continuing the run) does not count.
- */
-export function lastRequestFailed(events: unknown[]): boolean {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i] as { type?: string; message?: { role?: string; stopReason?: string } } | null;
-    if (e?.type === "message_end" && e.message?.role === "assistant") return e.message.stopReason === "error";
-  }
-  return false;
 }
 
 function readLimitReason(artifactsDir: string): EndReason | undefined {
