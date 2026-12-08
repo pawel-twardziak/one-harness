@@ -19,14 +19,26 @@ export function decodeOutput(buf: Buffer): string {
   return new TextDecoder("utf-8", { fatal: false }).decode(buf);
 }
 
+/**
+ * The command travels in the OH_BASH_COMMAND environment variable, never as a `-c` argument:
+ * Git Bash on Windows mangles long command-line arguments (about 8 KB and up: "unexpected EOF
+ * while looking for matching"). The runner unsets the variable before eval, so the command
+ * sees no trace of it. Same mechanism as Pi (#12340).
+ */
+const COMMAND_VAR = "OH_BASH_COMMAND";
+const RUNNER =
+  ': "${OH_BASH_COMMAND?one-harness: the command was not passed in OH_BASH_COMMAND}"; ' +
+  'eval -- "unset OH_BASH_COMMAND; $OH_BASH_COMMAND"';
+
 export function spawnShell(
   cmd: string,
   opts: { cwd: string; env?: Record<string, string>; login?: boolean },
 ): ChildProcess {
-  const args = [...(opts.login ? ["-l"] : []), "-c", cmd];
+  const args = [...(opts.login ? ["-l"] : []), "-c", RUNNER];
   return spawn(bashPath(), args, {
     cwd: opts.cwd,
-    env: { ...process.env, ...opts.env },
+    // The command variable is set last so the caller's env cannot replace or drop it.
+    env: { ...process.env, ...opts.env, [COMMAND_VAR]: cmd },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     detached: process.platform !== "win32",

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decodeOutput, spawnShell, killTree } from "../../src/core/process.js";
 
@@ -37,5 +37,86 @@ describe("spawnShell", () => {
     ps.stdout!.on("data", (c) => chunks.push(c));
     await new Promise((r) => ps.on("close", r));
     expect(decodeOutput(Buffer.concat(chunks)).trim()).toBe("0");
+  });
+});
+
+describe("spawnShell long and literal commands", () => {
+  async function runIn(cmd: string, opts: { cwd: string; env?: Record<string, string>; login?: boolean }) {
+    const child = spawnShell(cmd, opts);
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout!.on("data", (c) => out.push(c));
+    child.stderr!.on("data", (c) => err.push(c));
+    const code = await new Promise<number | null>((r) => child.on("close", (c) => r(c)));
+    return { stdout: decodeOutput(Buffer.concat(out)), stderr: decodeOutput(Buffer.concat(err)), code };
+  }
+
+  function withDir<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+    const dir = mkdtempSync(join(process.cwd(), "process-test-"));
+    return fn(dir).finally(() => rmSync(dir, { recursive: true, force: true }));
+  }
+
+  it("(a) runs a command longer than 8 KB", async () => {
+    await withDir(async (dir) => {
+      const cmd = `printf '%s' '${"x".repeat(10000)}' | wc -c`;
+      const r = await runIn(cmd, { cwd: dir });
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe("10000");
+    });
+  });
+
+  it("(b) writes a multi-line heredoc longer than 8 KB to a file", async () => {
+    await withDir(async (dir) => {
+      const lines = Array.from({ length: 200 }, (_, i) => `line ${String(i).padStart(4, "0")} ${"abcdefghij".repeat(5)}`);
+      const body = lines.join("\n") + "\n";
+      expect(Buffer.byteLength(body)).toBeGreaterThan(8192);
+      const cmd = `cat > out.txt <<'EOF'\n${body}EOF\nwc -c < out.txt`;
+      const r = await runIn(cmd, { cwd: dir });
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe(String(Buffer.byteLength(body)));
+      expect(readFileSync(join(dir, "out.txt"), "utf8")).toBe(body);
+    });
+  });
+
+  it("(c) runs a command with $, quotes and backslashes unchanged", async () => {
+    await withDir(async (dir) => {
+      const filler = `: '${"p".repeat(9000)}'`;
+      const cmd = `${filler}\nprintf '%s\\n' 'a$HOME "quoted" back\\slash $(echo no) it'"'"'s'`;
+      const r = await runIn(cmd, { cwd: dir });
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe('a$HOME "quoted" back\\slash $(echo no) it\'s\n');
+    });
+  });
+
+  it("(d) runs a long command with login: true", async () => {
+    await withDir(async (dir) => {
+      const cmd = `printf '%s' '${"y".repeat(10000)}' | wc -c`;
+      const r = await runIn(cmd, { cwd: dir, login: true });
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim().split(/\s+/).pop()).toBe("10000");
+    });
+  });
+
+  it("keeps $$ as the shell pid and applies redirections to the command", async () => {
+    await withDir(async (dir) => {
+      const cmd = `echo $$ > pid.txt\nexec >> log.txt 2>&1\necho hello-from-command\necho $$ >> log.txt`;
+      const r = await runIn(cmd, { cwd: dir });
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe("");
+      const log = readFileSync(join(dir, "log.txt"), "utf8").trim().split("\n");
+      expect(log[0]).toBe("hello-from-command");
+      expect(log[1]).toBe(readFileSync(join(dir, "pid.txt"), "utf8").trim());
+    });
+  });
+
+  it("a caller env cannot replace or drop the command delivery variable", async () => {
+    await withDir(async (dir) => {
+      const r = await runIn("echo real", { cwd: dir, env: { OH_BASH_COMMAND: "echo hijacked" } });
+      expect(r.code).toBe(0);
+      expect(r.stdout).toBe("real\n");
+    });
   });
 });
