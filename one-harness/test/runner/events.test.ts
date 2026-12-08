@@ -157,3 +157,19 @@ describe("computeMetrics synthetic cases", () => {
     expect(computeMetrics([null, 5, "x", {}], emptyDirs()).modelCalls).toBe(0);
   });
 });
+
+describe("computeMetrics: aborted assistant messages", () => {
+  const end = (stopReason: string, usage: object) => ({ type: "message_end", message: { role: "assistant", stopReason, usage } });
+  const used = { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { total: 0 } };
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
+  it("does not count an aborted message with zero usage (Pi's synthetic message after ctx.abort())", () => {
+    const m = computeMetrics([end("toolUse", used), end("aborted", zero)], emptyDirs());
+    expect(m.modelCalls).toBe(1);
+    expect(m.totalTokens).toBe(15);
+  });
+  it("counts an aborted message that carries usage (the request reached the provider)", () => {
+    const m = computeMetrics([end("toolUse", used), end("aborted", used)], emptyDirs());
+    expect(m.modelCalls).toBe(2);
+    expect(m.totalTokens).toBe(30);
+  });
+});

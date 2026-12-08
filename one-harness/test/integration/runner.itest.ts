@@ -36,10 +36,10 @@ describe("runner with a real local model", () => {
     const dir = join(runsDir, r.runId);
     expect(r.endReason).toBe("max_turns");
     expect(JSON.parse(readFileSync(join(dir, "artifacts/limit.json"), "utf8"))).toEqual({ reason: "max_turns", value: 1 });
-    // executeRun returns only after Pi has closed. Turn 1 ran one tool; the next model call was aborted (it is
-    // counted in modelCalls as an aborted assistant message), so no second tool ran.
+    // executeRun returns only after Pi has closed. Turn 1 made one model call and ran one tool; the next
+    // (synthetic, zero-usage) aborted message is not a model call, so no second tool ran.
     expect(r.metrics.toolCalls).toBe(1);
-    expect(r.metrics.modelCalls).toBeLessThanOrEqual(2);
+    expect(r.metrics.modelCalls).toBe(1);
     expect(readFileSync(join(dir, "events.jsonl"), "utf8")).toContain('"stopReason":"aborted"');
     expect(existsSync(join(dir, "workspace/b.txt"))).toBe(false);
   });
