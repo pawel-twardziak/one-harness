@@ -180,7 +180,7 @@ What the container sees:
   back to `runs/<runId>/workspace` after the `check`;
 - this project's `src/`, `models/` and `prompts/` read-only under `/oh` (so code changes need no image rebuild), next to
   the image's own `node_modules` with the Pi version from `package-lock.json`;
-- the whole Pi agent directory (`%USERPROFILE%\.pigent`) at `/root/.pi/agent`, read-write. It is the same directory
+- the whole Pi agent directory (`%USERPROFILE%\.pi\agent`) at `/root/.pi/agent`, read-write. It is the same directory
   as on the host, never a copy: an OAuth refresh spends a single-use refresh token, and the `auth.json.lock` next to
   `auth.json` keeps Pi in the container and Pi on the host from writing it at the same time. The model can read
   `auth.json` there, as it can on the host;
