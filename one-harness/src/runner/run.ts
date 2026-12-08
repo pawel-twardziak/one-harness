@@ -272,7 +272,11 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     appendResultRow(join(runsDir, "results.csv"), record);
     return record;
   } finally {
-    if (containerUp) await ops.remove(tag);
+    if (containerUp) {
+      try { await ops.remove(tag); } catch (e) {
+        try { appendFileSync(stderrFile, `[runner] removing container ${tag} failed: ${e instanceof Error ? e.message : String(e)}\n`); } catch { /* best effort */ }
+      }
+    }
   }
 
   async function runInDir(): Promise<RunRecord> {

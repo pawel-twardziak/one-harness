@@ -47,13 +47,34 @@ export interface DockerOps {
   check(name: string, cmd: string, timeoutMs: number): Promise<{ passed: boolean | null; exitCode: number | null; output: string }>;
   /** Replaces hostDir with a copy of containerDir. */
   copyOut(name: string, containerDir: string, hostDir: string): Promise<void>;
+  /** Removes the container; throws when docker cannot. */
   remove(name: string): Promise<void>;
+  /**
+   * Removes the containers left by runners that are gone (killed, terminal closed): those labelled
+   * one-harness.runner=<pid> whose pid no longer runs. Returns their names.
+   */
+  sweep(): Promise<string[]>;
+}
+
+/** Label with the runner's pid on every run container, for sweep. */
+const RUNNER_LABEL = "one-harness.runner";
+
+function running(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 /** `all` is stdout and stderr in arrival order. */
 interface Result { code: number | null; out: Buffer; err: string; all: Buffer }
 
-function docker(args: string[], opts: { timeoutMs?: number; onTimeout?: () => void } = {}): Promise<Result> {
+/** Default limit for one docker call; copies get COPY_TIMEOUT_MS. A stuck wsl.exe or dockerd must not hang a matrix. */
+const DOCKER_TIMEOUT_MS = 2 * 60_000;
+const COPY_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Runs `docker <args>` in WSL. After timeoutMs (default DOCKER_TIMEOUT_MS) it calls onTimeout, stops the docker client and
+ * resolves with code null and "timed out after <ms> ms" in err.
+ */
+export function runDocker(args: string[], opts: { timeoutMs?: number; onTimeout?: () => void } = {}): Promise<Result> {
   const { command, args: full } = wslDocker(args);
   return new Promise((res) => {
     const child = spawn(command, full, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -62,9 +83,12 @@ function docker(args: string[], opts: { timeoutMs?: number; onTimeout?: () => vo
     const all: Buffer[] = [];
     child.stdout.on("data", (d: Buffer) => { out.push(d); all.push(d); });
     child.stderr.on("data", (d: Buffer) => { err.push(d); all.push(d); });
-    const timer = opts.timeoutMs === undefined ? undefined : setTimeout(() => opts.onTimeout?.(), opts.timeoutMs);
+    const timeoutMs = opts.timeoutMs ?? DOCKER_TIMEOUT_MS;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; opts.onTimeout?.(); child.kill(); }, timeoutMs);
     const done = (code: number | null, extra = "") => {
       clearTimeout(timer);
+      if (timedOut) { code = null; extra += `docker ${args[0]} timed out after ${timeoutMs} ms`; }
       res({ code, out: Buffer.concat(out), err: decodeOutput(Buffer.concat(err)) + extra, all: Buffer.concat(all) });
     };
     child.on("error", (e) => done(null, e.message));
@@ -72,8 +96,8 @@ function docker(args: string[], opts: { timeoutMs?: number; onTimeout?: () => vo
   });
 }
 
-async function mustDocker(args: string[]): Promise<Result> {
-  const r = await docker(args);
+async function mustDocker(args: string[], timeoutMs?: number): Promise<Result> {
+  const r = await runDocker(args, { timeoutMs });
   if (r.code !== 0) throw new Error(`docker ${args[0]} failed (exit ${r.code}): ${r.err.trim()}`);
   return r;
 }
@@ -91,18 +115,22 @@ export const dockerOps: DockerOps = {
   },
   async start(name, mounts) {
     const vols = mounts.flatMap((m) => ["-v", `${toWslPath(m.host)}:${m.container}${m.readOnly ? ":ro" : ""}`]);
-    await mustDocker(["run", "-d", "--name", name, "--network", "host", ...vols, IMAGE, "sleep", "infinity"]);
+    await mustDocker(["run", "-d", "--name", name, "--label", `${RUNNER_LABEL}=${process.pid}`, "--network", "host", ...vols, IMAGE, "sleep", "infinity"]);
   },
   async copyIn(name, hostDir, containerDir) {
     await mustDocker(["exec", name, "mkdir", "-p", containerDir]);
-    await mustDocker(["cp", `${toWslPath(hostDir)}/.`, `${name}:${containerDir}`]);
+    await mustDocker(["cp", `${toWslPath(hostDir)}/.`, `${name}:${containerDir}`], COPY_TIMEOUT_MS);
+    // docker cp keeps the WSL user's uid and drvfs's mode 0777, the Windows artefacts the copy is meant to drop (git
+    // refuses a repository with another owner). Windows has no executable bit to keep, so files get 644.
+    await mustDocker(["exec", name, "sh", "-c",
+      'chown -R 0:0 "$1" && find "$1" -type d -exec chmod 755 {} + && find "$1" -type f -exec chmod 644 {} +', "sh", containerDir], COPY_TIMEOUT_MS);
   },
   async killAll(name) {
-    await docker(["exec", name, "sh", "-c", "kill -9 -1"]);
+    await runDocker(["exec", name, "sh", "-c", "kill -9 -1"]);
   },
   async check(name, cmd, timeoutMs) {
     let timedOut = false;
-    const r = await docker(["exec", "-w", CONTAINER.work, name, "bash", "-lc", cmd], {
+    const r = await runDocker(["exec", "-w", CONTAINER.work, name, "bash", "-lc", cmd], {
       timeoutMs,
       onTimeout: () => { timedOut = true; void dockerOps.killAll(name); },
     });
@@ -111,9 +139,16 @@ export const dockerOps: DockerOps = {
   },
   async copyOut(name, containerDir, hostDir) {
     rmSync(hostDir, { recursive: true, force: true });
-    await mustDocker(["cp", `${name}:${containerDir}`, toWslPath(hostDir)]);
+    await mustDocker(["cp", `${name}:${containerDir}`, toWslPath(hostDir)], COPY_TIMEOUT_MS);
   },
   async remove(name) {
-    await docker(["rm", "-f", name]);
+    await mustDocker(["rm", "-f", name]);
+  },
+  async sweep() {
+    const r = await mustDocker(["ps", "-a", "--filter", `label=${RUNNER_LABEL}`, "--format", `{{.Names}} {{.Label "${RUNNER_LABEL}"}}`]);
+    const stale = decodeOutput(r.out).split("\n").map((l) => l.trim().split(" "))
+      .filter(([n, pid]) => n && /^\d+$/.test(pid ?? "") && !running(Number(pid))).map(([n]) => n);
+    for (const n of stale) await runDocker(["rm", "-f", n]);
+    return stale;
   },
 };

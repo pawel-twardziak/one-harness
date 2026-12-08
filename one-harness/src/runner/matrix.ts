@@ -1,6 +1,13 @@
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
+import { dockerOps, type DockerOps } from "./docker.js";
 import { executeRun, validateRuns, type ExecuteOpts, type RunRecord, type RunSpec } from "./run.js";
+
+/** Removes run containers of runners that are gone, and says so on stderr. */
+export async function sweepStaleContainers(ops: DockerOps): Promise<void> {
+  const removed = await ops.sweep();
+  if (removed.length > 0) console.error(`Removed containers left by runners that are gone: ${removed.join(", ")}`);
+}
 
 export interface Scenario {
   variants: string[];
@@ -34,6 +41,12 @@ export function loadScenario(file: string): Scenario {
   if (raw.isolation !== undefined && raw.isolation !== "host" && raw.isolation !== "docker") {
     throw new Error(`Scenario ${file}: "isolation" must be host or docker`);
   }
+  if (raw.skipUnavailable !== undefined && typeof raw.skipUnavailable !== "boolean") {
+    throw new Error(`Scenario ${file}: "skipUnavailable" must be true or false`);
+  }
+  // A misspelt key would otherwise be ignored: `isolaton: docker` would run the matrix on the host.
+  const known = ["variants", "models", "tasks", "repeats", "overrides", "isolation", "skipUnavailable"];
+  for (const k of Object.keys(raw)) if (!known.includes(k)) throw new Error(`Scenario ${file}: unknown key "${k}"`);
   return raw as Scenario;
 }
 
@@ -54,6 +67,7 @@ export async function runMatrix(file: string, opts: Omit<ExecuteOpts, "index"> &
     }
   const skipped = validateRuns(runs.map((r) => r.spec), { tasksDir: opts.tasksDir, listModels: opts.listModels, skipUnavailable: s.skipUnavailable, docker: opts.docker });
   if (skipped.length > 0) console.error(`Skipping models not available in Pi: ${skipped.join(", ")}`);
+  if (runs.some((r) => r.spec.isolation === "docker")) await sweepStaleContainers(opts.docker ?? dockerOps);
   const out: RunRecord[] = [];
   for (const r of runs) {
     if (skipped.includes(r.spec.model)) continue;

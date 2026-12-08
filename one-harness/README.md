@@ -206,8 +206,10 @@ What the container sees:
   the image's own `node_modules` with the Pi version from `package-lock.json`;
 - the whole Pi agent directory (`%USERPROFILE%\.pi\agent`) at `/root/.pi/agent`, read-write. It is the same directory
   as on the host, never a copy: an OAuth refresh spends a single-use refresh token, and the `auth.json.lock` next to
-  `auth.json` keeps Pi in the container and Pi on the host from writing it at the same time. The model can read
-  `auth.json` there, as it can on the host;
+  `auth.json` keeps Pi in the container and Pi on the host from writing it at the same time. The model, as `root`, can
+  read and change everything in that directory: the logins in `auth.json`, but also `settings.json`, `models.json`,
+  `trust.json` and the programs under `bin\` that Pi on the host runs. On the host the model can do the same; the
+  container does not protect this directory;
 - the network of WSL (`--network host`), so Ollama on Windows is at `localhost:11434` as on the host.
 
 One-time setup (needs `sudo` in Ubuntu):

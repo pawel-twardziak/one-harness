@@ -1,10 +1,10 @@
 // Real Docker in WSL (Ubuntu-24.04) and the one-harness-runner image (npm run oh -- image build).
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { dockerOps, wslDocker } from "../../src/runner/docker.js";
+import { dockerOps, runDocker, wslDocker } from "../../src/runner/docker.js";
 import { resolvePiEntry } from "../../src/runner/invocation.js";
 import { executeRun } from "../../src/runner/run.js";
 
@@ -62,6 +62,21 @@ describe("dockerOps with real Docker", () => {
     expect(existsSync(join(workspace, "gone.txt"))).toBe(false);
   });
 
+  it("copyIn: /work and its files belong to root, directories 755, files 644 (no drvfs uid or 0777)", async () => {
+    const { name } = await container();
+    const r = await dockerOps.check(name, "stat -c '%U %a' /work input.txt", 60_000);
+    expect(r.output.trim().split("\n")).toEqual(["root 755", "root 644"]);
+  });
+
+  it("a docker call that outlives its timeout is stopped and reported, not waited for", async () => {
+    const { name } = await container();
+    const t0 = Date.now();
+    const r = await runDocker(["exec", name, "sleep", "30"], { timeoutMs: 1000 });
+    expect(r.code).toBeNull();
+    expect(r.err).toContain("timed out after 1000 ms");
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  });
+
   it("killAll stops background processes and keeps the container", async () => {
     const { name } = await container();
     expect((await dockerOps.check(name, "nohup sleep 600 >/dev/null 2>&1 &", 60_000)).passed).toBe(true);
@@ -96,6 +111,20 @@ describe("dockerOps with real Docker", () => {
   });
 });
 
+describe("containers outliving their runner", () => {
+  it("sweep removes a one-harness container whose runner is gone and keeps one whose runner lives", async () => {
+    const dead = `oh-itest-dead-${Date.now()}`;
+    expect(docker(["run", "-d", "--name", dead, "--label", "one-harness.runner=999999", "one-harness-runner", "sleep", "infinity"]).status).toBe(0);
+    started.push(dead);
+    const { name: live } = await container();
+    const removed = await dockerOps.sweep();
+    expect(removed).toContain(dead);
+    expect(removed).not.toContain(live);
+    expect(docker(["ps", "-a", "--filter", `name=^${dead}$`, "-q"]).stdout.trim()).toBe("");
+    expect(docker(["ps", "-a", "--filter", `name=^${live}$`, "-q"]).stdout.trim()).not.toBe("");
+  });
+});
+
 describe("runs in docker isolation", () => {
   const runsDir = mkdtempSync(join(tmpdir(), "oh-docker-runs-"));
   const gone = (name: string) => docker(["ps", "-a", "--filter", `name=^${name}$`, "-q"]).stdout.trim() === "";
@@ -112,6 +141,21 @@ describe("runs in docker isolation", () => {
   it("freehand (its bash tool kills tagged processes at session end) completes without killing Pi itself", async () => {
     const r = await executeRun({ variant: "freehand", model: "ollama-local/gemma4:12b", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir });
     expect(r.endReason).toBe("completed");
+  });
+
+  it("Ctrl+C during a real container run: aborted, and the container is gone", async () => {
+    // Stand-in for Pi: the same docker exec, running sleep instead of node, so no model is called.
+    const sleeper = ((_cmd: string, args: string[], o: any) => {
+      const name = args[args.indexOf("node") - 1];
+      const { command, args: full } = wslDocker(["exec", "-i", name, "sleep", "600"]);
+      return spawn(command, full, o);
+    }) as unknown as typeof spawn;
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 8000);
+    const r = await executeRun({ variant: "bash-only", model: "ollama-local/gemma4:12b", task: "smoke", repeat: 1, isolation: "docker" }, { runsDir, spawn: sleeper, signal: ac.signal });
+    expect(r.endReason).toBe("aborted");
+    expect(r.durationMs).toBeLessThan(60_000);
+    expect(gone(`${r.runId}-p${process.pid}`)).toBe(true);
   });
 
   it("an OAuth model in a container, then Pi on the host still works with the same login", async () => {

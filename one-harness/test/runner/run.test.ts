@@ -433,6 +433,7 @@ describe("docker isolation (fake Docker)", () => {
       check: async () => step("check", { passed: true, exitCode: 0, output: "ok" })(),
       copyOut: async () => step("copyOut", undefined)(),
       remove: async () => step("remove", undefined)(),
+      sweep: async () => step("sweep", [] as string[])(),
     };
     return { ops, calls };
   }
@@ -486,6 +487,24 @@ describe("docker isolation (fake Docker)", () => {
     expect(r.endReason).toBe("completed");
     expect(calls).toContain("remove");
     expect(readFileSync(join(runsDir, r.runId, "stderr.log"), "utf8")).toContain("copy of /work back to the host failed: no /work");
+  }, 30_000);
+
+  it("remove fails: the record stands and stderr.log names the container left behind", async () => {
+    const runsDir = tmp();
+    const { ops } = fakeOps({ remove: () => { throw new Error("rm stuck"); } });
+    const r = await executeRun(dspec(), { runsDir, spawn: fakeSpawn({ lines: fixtureLines }), docker: ops });
+    expect(r.endReason).toBe("completed");
+    expect(readFileSync(join(runsDir, r.runId, "stderr.log"), "utf8")).toContain(`removing container ${r.runId}-p${process.pid} failed: rm stuck`);
+  }, 30_000);
+
+  it("runMatrix with docker runs sweeps containers of dead runners once, before the first run", async () => {
+    const runsDir = tmp();
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only, pi-default]\nmodels: [ollama-local/gemma4:12b]\ntasks: [smoke]\nisolation: docker\n");
+    const { ops, calls } = fakeOps();
+    await runMatrix(scenario, { runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: [] }), docker: ops });
+    expect(calls.filter((c) => c === "sweep")).toHaveLength(1);
+    expect(calls.indexOf("sweep")).toBeLessThan(calls.indexOf("start"));
   }, 30_000);
 
   it("host run: isolation host, no image, Docker never used", async () => {

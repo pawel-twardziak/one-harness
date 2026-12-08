@@ -3,8 +3,8 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { IMAGE, toWslPath, wslDocker } from "./docker.js";
-import { runMatrix } from "./matrix.js";
+import { dockerOps, IMAGE, toWslPath, wslDocker } from "./docker.js";
+import { runMatrix, sweepStaleContainers } from "./matrix.js";
 import { parseRunArgs } from "./args.js";
 import { executeRun, TASKS_DIR, validateRuns, type RunRecord } from "./run.js";
 import { VARIANTS_DIR } from "../variants/load.js";
@@ -39,7 +39,10 @@ function list(): void {
 async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   const ac = new AbortController();
-  process.on("SIGINT", () => { console.error("Interrupted: stopping the current run."); ac.abort(); });
+  // A closed terminal (SIGHUP, SIGBREAK on Windows) or SIGTERM stops like Ctrl+C, so the run's container is removed.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const) {
+    process.on(sig, () => { console.error("Interrupted: stopping the current run."); ac.abort(); });
+  }
 
   if (cmd === "list") { list(); return 0; }
   if (cmd === "image" && rest[0] === "build") {
@@ -59,6 +62,7 @@ async function main(argv: string[]): Promise<number> {
     try { parsed = parseRunArgs(rest); } catch (e) { console.error(`${(e as Error).message}\n${USAGE}`); return 2; }
     const { spec: runSpec, repeats } = parsed;
     validateRuns([runSpec]);
+    if (runSpec.isolation === "docker") await sweepStaleContainers(dockerOps);
     for (let n = 1; n <= repeats; n++) {
       if (ac.signal.aborted) break;
       const r = await executeRun(runSpec, { signal: ac.signal, index: n });

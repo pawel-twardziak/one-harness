@@ -23,6 +23,12 @@ describe("loadScenario", () => {
   it("reads isolation and skipUnavailable", () => {
     expect(loadScenario(file(base + "isolation: docker\nskipUnavailable: true\n"))).toMatchObject({ isolation: "docker", skipUnavailable: true });
   });
+  it("rejects an unknown key, so a typo cannot drop isolation: docker", () => {
+    expect(() => loadScenario(file(base + "isolaton: docker\n"))).toThrow('unknown key "isolaton"');
+  });
+  it("rejects a skipUnavailable that is not true or false", () => {
+    expect(() => loadScenario(file(base + "skipUnavailable: yes please\n"))).toThrow('"skipUnavailable" must be true or false');
+  });
   it("rejects an unknown isolation", () => {
     expect(() => loadScenario(file(base + "isolation: vm\n"))).toThrow('"isolation" must be host or docker');
   });
