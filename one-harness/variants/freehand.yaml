@@ -6,6 +6,8 @@ deviations:
   - "The context mechanism is a Pi extension (context hook); on a rejected request after an edit it falls back to the last list accepted by the API and appends an error note."
   - "Paths in the prompt and in bash are Git Bash style (/c/...) because the run is on native Windows."
   - "Sampling settings are the provider defaults, not Freehand's."
+  - "The bash tool's timeout_s also rejects a numeric string such as \"5\" (Freehand accepts digit strings); the rejection text is Freehand's."
+  - "Bash output over 4 MB is not cut in the file before the 40000-character truncation, and the full-output file path is shown in Git Bash style (/c/...); the truncation marker and exit tail are Freehand's."
 tools: [freehand-bash]
 prompt: freehand.md
 context: {mode: self-managed, compaction: false}
