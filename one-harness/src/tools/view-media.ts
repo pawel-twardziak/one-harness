@@ -1,6 +1,7 @@
 // Source: Philipp Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU), slide 16.
 // Schmid did not publish the schema: tool description and the `path` parameter are ours (MIT).
 import { readFileSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -17,9 +18,19 @@ function sniff(b: Buffer): string | undefined {
   return undefined;
 }
 
+/** Model-visible paths are Git Bash paths (/c/..., /tmp/...); convert them to Windows paths on win32. */
+export function fromShellPath(p: string): string {
+  if (process.platform !== "win32" || !p.startsWith("/")) return p;
+  const m = /^\/([A-Za-z])(?:\/(.*))?$/.exec(p);
+  if (m) return `${m[1].toUpperCase()}:/${m[2] ?? ""}`;
+  try {
+    return execFileSync("C:/Program Files/Git/usr/bin/cygpath.exe", ["-w", p], { encoding: "utf8" }).trim() || p;
+  } catch { return p; }
+}
+
 export function readMedia(path: string, cwd: string): { data: string; mimeType: string } | { error: string } {
   if (typeof path !== "string" || !path) return { error: "missing required parameter 'path' (string)." };
-  const abs = resolve(cwd, path);
+  const abs = resolve(cwd, fromShellPath(path));
   let buf: Buffer;
   try {
     if (!statSync(abs).isFile()) return { error: `Not a file: ${path}` };

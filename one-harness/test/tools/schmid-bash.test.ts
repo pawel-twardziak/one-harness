@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from "no
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runSchmidBash, DESCRIPTION, createSchmidBashTool } from "../../src/tools/schmid-bash.js";
+import { spawnShell, decodeOutput } from "../../src/core/process.js";
 import { loadRunConfig, type RunConfig } from "../../src/core/run-config.js";
 
 // Verbatim from slide 11.
@@ -85,6 +86,20 @@ describe("runSchmidBash", () => {
     expect(r.isError).toBe(true);
     expect(existsSync(join(base, "marker"))).toBe(false);
   });
+
+  it("abort kills a foreground command and resolves promptly", async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 500);
+    const t0 = Date.now();
+    const r = await runSchmidBash({ command: "sleep 31", description: "long", async_after_ms: 600000 }, cfg, ac.signal);
+    expect(Date.now() - t0).toBeLessThan(5000);
+    expect(r.isError).toBe(true);
+    const ps = spawnShell("ps -ef", { cwd: base });
+    const chunks: Buffer[] = [];
+    ps.stdout!.on("data", (c) => chunks.push(c));
+    await new Promise((res) => ps.on("close", res));
+    expect(decodeOutput(Buffer.concat(chunks))).not.toMatch(/sleep 31/);
+  }, 15000);
 
   it("reports a non-zero exit code", async () => {
     const r = await runSchmidBash({ command: "echo hi; exit 3", description: "x" }, cfg);

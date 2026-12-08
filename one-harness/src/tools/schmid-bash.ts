@@ -1,11 +1,11 @@
 // Source: Philipp Schmid, talk "I deleted 90 percent of my harness" (YouTube AnUH-wLTizU), slide 11.
 // Tool description and parameter names are verbatim from the slide; the rest is our implementation (MIT).
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { spawnShell, decodeOutput } from "../core/process.js";
+import { spawnShell, killTree, decodeOutput } from "../core/process.js";
 import { truncateHeadTailLines, saveFullOutput } from "../core/truncate.js";
 import { loadRunConfig, type RunConfig } from "../core/run-config.js";
 import { toShellPath } from "../core/paths.js";
@@ -24,6 +24,7 @@ export interface SchmidResult {
 export async function runSchmidBash(
   p: { command: string; description: string; async_after_ms?: number },
   cfg: RunConfig,
+  signal?: AbortSignal,
 ): Promise<SchmidResult> {
   const err = (m: string): SchmidResult => ({ text: `Error: ${m}`, isError: true });
   if (!p || typeof p.command !== "string" || !p.command) return err("missing required parameter 'command' (string).");
@@ -39,17 +40,25 @@ export async function runSchmidBash(
   writeFileSync(logFile, "");
 
   // `$$` is the shell's own (msys) pid, the one `kill` inside Git Bash understands.
-  const child = spawnShell(`echo $$ > '${toShellPath(pidFile)}'\n${p.command}`, { cwd: cfg.workspaceDir });
-  const chunks: Buffer[] = [];
-  const onData = (c: Buffer) => { chunks.push(c); try { appendFileSync(logFile, c); } catch { /* log is best effort */ } };
-  child.stdout!.on("data", onData);
-  child.stderr!.on("data", onData);
+  // The shell itself redirects stdout and stderr to the log, so the log is complete independent
+  // of Node and nothing accumulates in memory after the hand-off.
+  const script = `echo $$ > '${toShellPath(pidFile)}'\nexec >> '${toShellPath(logFile)}' 2>&1\n${p.command}`;
+  const child = spawnShell(script, { cwd: cfg.workspaceDir });
 
-  const outcome = await new Promise<{ code: number | null } | "timeout">((resolve) => {
+  const outcome = await new Promise<{ code: number | null } | "timeout" | "aborted">((resolve) => {
     const timer = setTimeout(() => resolve("timeout"), after);
-    child.once("close", (code) => { clearTimeout(timer); resolve({ code }); });
-    child.once("error", () => { clearTimeout(timer); resolve({ code: -1 }); });
+    const done = (v: { code: number | null } | "aborted") => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); resolve(v); };
+    const onAbort = () => done("aborted");
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    child.once("close", (code) => done({ code }));
+    child.once("error", () => done({ code: -1 }));
   });
+
+  if (outcome === "aborted") {
+    if (child.pid) await killTree(child.pid);
+    return { text: "Error: command aborted.", isError: true };
+  }
 
   if (outcome === "timeout") {
     let pid = child.pid ?? 0;
@@ -61,7 +70,7 @@ export async function runSchmidBash(
     };
   }
 
-  const full = decodeOutput(Buffer.concat(chunks));
+  const full = decodeOutput(readFileSync(logFile));
   const nl = full.endsWith("\n");
   const body = nl ? full.slice(0, -1) : full;
   let text = full;
@@ -83,8 +92,8 @@ export function createSchmidBashTool() {
       description: Type.String({ description: "short summary" }),
       async_after_ms: Type.Optional(Type.Integer({ description: "default 120000", default: DEFAULT_ASYNC_MS })),
     }),
-    async execute(_id: string, params: any) {
-      const r = await runSchmidBash(params, loadRunConfig());
+    async execute(_id: string, params: any, signal?: AbortSignal) {
+      const r = await runSchmidBash(params, loadRunConfig(), signal);
       if (r.isError) throw new Error(r.text);
       return { content: [{ type: "text" as const, text: r.text }], details: r.backgrounded ?? {} };
     },
