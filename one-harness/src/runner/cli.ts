@@ -2,6 +2,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { IMAGE, toWslPath, wslDocker } from "./docker.js";
 import { runMatrix } from "./matrix.js";
 import { parseRunArgs } from "./args.js";
 import { executeRun, TASKS_DIR, validateRuns, type RunRecord } from "./run.js";
@@ -13,7 +15,8 @@ const USAGE = `Usage: npm run oh -- <command>
   run --variant <v> --model <provider/id> --task <t> [--repeats N] [--context pi|self-managed] [--compaction true|false]
       [--thinking <level>] [--max-turns N] [--max-cost USD] [--max-minutes N]
   matrix <scenario file>
-  list`;
+  list
+  image build                 build the Docker image for runs in docker isolation (Docker in WSL)`;
 
 function summary(r: RunRecord): string {
   const m = r.metrics;
@@ -39,6 +42,10 @@ async function main(argv: string[]): Promise<number> {
   process.on("SIGINT", () => { console.error("Interrupted: stopping the current run."); ac.abort(); });
 
   if (cmd === "list") { list(); return 0; }
+  if (cmd === "image" && rest[0] === "build") {
+    const { command, args } = wslDocker(["build", "-t", IMAGE, "-f", toWslPath(join(ROOT, "docker", "Dockerfile")), toWslPath(ROOT)]);
+    return spawnSync(command, args, { stdio: "inherit" }).status ?? 1;
+  }
   if (cmd === "matrix") {
     const file = rest[0];
     if (!file) { console.error(USAGE); return 2; }

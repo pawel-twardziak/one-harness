@@ -59,9 +59,9 @@ Things to know about this:
   `$OLLAMA_API_KEY`), and Pi's `--api-key` flag would put the key on Pi's command line, which the model can read from
   the process list just as easily. Use a Pi login (`/login`, kept in `auth.json`) instead of a key variable if this
   matters.
-- **There is no sandbox.** The model runs commands on your machine, in a copy of the task workspace under
-  `runs/<runId>/workspace`, but nothing stops a command from touching other paths. Use only models and tasks you
-  would let run in your user account.
+- **In host isolation (the default) there is no sandbox.** The model runs commands on your machine, in a copy of the
+  task workspace under `runs/<runId>/workspace`, but nothing stops a command from touching other paths. Use only
+  models and tasks you would let run in your user account, or docker isolation (see "Docker isolation").
 
 ## Models
 
@@ -166,6 +166,39 @@ on a limit is `completed`.
 Limits are merged once by the runner, later sources winning: defaults (150 turns and 30 minutes; no default cost cap)
 < the variant's `limits` < the task's `limits` < scenario `overrides.limits` or the `--max-*` options. The result is in
 `record.json` (`limits`) and `run-config.json`.
+
+## Docker isolation
+
+In docker isolation each run gets a fresh Linux container (Ubuntu 24.04) in WSL, removed when the run ends. Pi, the
+extensions, the model's commands and the task's `check` all run in it, as `root`. Whatever the model installs or
+changes outside the run directory is gone with the container.
+
+What the container sees:
+
+- the run directory `runs/<runId>` at `/oh-run` (session, `ctx`, `artifacts`, `run-config.json`);
+- the workspace at `/work`, on the container's own file system: the runner copies it in before Pi starts and copies it
+  back to `runs/<runId>/workspace` after the `check`;
+- this project's `src/`, `models/` and `prompts/` read-only under `/oh` (so code changes need no image rebuild), next to
+  the image's own `node_modules` with the Pi version from `package-lock.json`;
+- the whole Pi agent directory (`%USERPROFILE%\.pigent`) at `/root/.pi/agent`, read-write. It is the same directory
+  as on the host, never a copy: an OAuth refresh spends a single-use refresh token, and the `auth.json.lock` next to
+  `auth.json` keeps Pi in the container and Pi on the host from writing it at the same time. The model can read
+  `auth.json` there, as it can on the host;
+- the network of WSL (`--network host`), so Ollama on Windows is at `localhost:11434` as on the host.
+
+One-time setup (needs `sudo` in Ubuntu):
+
+1. `%USERPROFILE%\.wslconfig` with `[wsl2]` and `networkingMode=mirrored`, then `wsl --shutdown`. This changes the
+   network mode of all of WSL.
+2. Docker Engine in the `Ubuntu-24.04` distro from Docker's apt repository
+   (https://docs.docker.com/engine/install/ubuntu/), `sudo usermod -aG docker $USER`, then `wsl --shutdown` again.
+3. Check: `wsl.exe -d Ubuntu-24.04 --exec docker run --rm --network host curlimages/curl -s localhost:11434/api/tags`
+   lists your Ollama models.
+4. Build the image: `npm run oh -- image build` (`docker/Dockerfile`: Ubuntu 24.04, Node 24, Python 3 with `pip` and
+   `venv`, `git`, `curl`, `procps`, and `npm ci --omit=dev`). Rebuild it after a change to the Dockerfile or the
+   dependencies.
+
+The image is part of the experiment's environment: which tools it has changes what the models do.
 
 ## Variants
 
