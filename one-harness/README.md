@@ -239,15 +239,17 @@ the runner stays the reliable way to get an exact variant. This usage is not cov
 | `checkPassed`, `checkExitCode` | result of the task's `check`; empty if there was none or the run was aborted |
 | `durationMs` | wall time of the Pi process |
 | `modelCalls`, `toolCalls`, `toolCallsByName` | model requests; tool calls in total and as JSON by tool name |
-| `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens` | from Pi's usage data |
+| `inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens` | from Pi's usage data, including compaction summaries |
 | `costUsd` | Pi's total cost; notional for OAuth, zero for local |
 | `subagentTokens`, `subagentCostUsd` | the `find_code_context` subagent, counted apart from the main agent |
 | `maxContextTokens` | largest context seen in one request |
 | `toolTimeMs` | total time spent executing tools |
 | `shellCommands`, `bashCalls` | shell commands, approximated by splitting on `&&`, `||`, `;`, `|` and newlines outside quotes, and the bash calls they came from |
 | `contextEdits` | adopted edits of `transcript.json` (self-managed) |
+| `compactions` | successful Pi compactions; the tokens and cost of their summary requests are in the token and cost columns, not in `modelCalls` |
 
-A cell with a comma, a quote or a line break is quoted as in RFC 4180; the file stays parseable after an abort.
+A cell with a comma, a quote or a line break is quoted as in RFC 4180; the file stays parseable after an abort. A
+`results.csv` written with an older column set is renamed to `results-before-<time>.csv` and a new file is started.
 `runs/<runId>/record.json` holds the same data plus the check output.
 
 ## Tests

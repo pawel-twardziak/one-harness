@@ -43,7 +43,8 @@ export function lastRequestFailed(events: unknown[]): boolean {
 /**
  * totalTokens and costUsd include subagent usage (it is also reported separately in `subagent`).
  * The input/output/cache breakdown and maxContextTokens are parent-only: subagent-usage.jsonl holds
- * a single `tokens` figure per record.
+ * a single `tokens` figure per record. Token and cost figures include the summarisation requests of
+ * Pi's compaction (`compaction_end.result.usage`); `compactions` counts them, `modelCalls` does not.
  */
 export interface RunMetrics {
   modelCalls: number;
@@ -62,6 +63,7 @@ export interface RunMetrics {
   subagent: { tokens: number; costUsd: number };
   contextEdits: number;
   contextEditSizes: { before: number; after: number }[];
+  compactions: number;
 }
 
 type Rec = Record<string, unknown>;
@@ -82,9 +84,9 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
   const m: RunMetrics = {
     modelCalls: 0, toolCalls: 0, toolCallsByName: {}, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0,
     cacheWriteTokens: 0, totalTokens: 0, costUsd: 0, maxContextTokens: 0, toolTimeMs: 0, shellCommands: 0,
-    bashCalls: 0, subagent: { tokens: 0, costUsd: 0 }, contextEdits: 0, contextEditSizes: [],
+    bashCalls: 0, subagent: { tokens: 0, costUsd: 0 }, contextEdits: 0, contextEditSizes: [], compactions: 0,
   };
-  const addUsage = (u: unknown) => {
+  const addUsage = (u: unknown, context = true) => {
     const usage = isRec(u) ? u : {};
     const input = num(usage.input), cacheRead = num(usage.cacheRead), cacheWrite = num(usage.cacheWrite);
     m.inputTokens += input;
@@ -93,7 +95,7 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
     m.cacheWriteTokens += cacheWrite;
     m.totalTokens += num(usage.totalTokens);
     m.costUsd += num(isRec(usage.cost) ? usage.cost.total : 0);
-    m.maxContextTokens = Math.max(m.maxContextTokens, input + cacheRead + cacheWrite);
+    if (context) m.maxContextTokens = Math.max(m.maxContextTokens, input + cacheRead + cacheWrite);
   };
 
   const argsById = new Map<string, unknown>();
@@ -121,6 +123,16 @@ export function computeMetrics(events: unknown[], dirs: { artifactsDir: string; 
           addUsage(msg.usage);
         }
         break;
+      case "compaction_end": {
+        // A successful compaction carries the usage of its summarisation request(s) (docs/json.md);
+        // an aborted or failed one has no result. Branch summaries are not emitted in --mode json.
+        const result = isRec(e.result) ? e.result : undefined;
+        if (result) {
+          m.compactions++;
+          addUsage(result.usage, false);
+        }
+        break;
+      }
       case "tool_execution_start":
         if (typeof e.toolCallId === "string") argsById.set(e.toolCallId, e.args);
         break;

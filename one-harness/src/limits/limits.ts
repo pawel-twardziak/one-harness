@@ -46,6 +46,15 @@ export default function (pi: ExtensionAPI) {
     timer.unref();
   });
 
+  // Summaries are model requests too: Pi's compaction (session_compact) and a branch summary on tree
+  // navigation (session_tree) carry their usage; their cost counts toward maxCostUsd at the next check.
+  const addCost = (usage: unknown) => {
+    const total = (usage as { cost?: { total?: unknown } } | undefined)?.cost?.total;
+    if (typeof total === "number" && Number.isFinite(total)) state.costUsd += total;
+  };
+  pi.on("session_compact", (event) => { addCost(event.compactionEntry?.usage); });
+  pi.on("session_tree", (event) => { addCost(event.summaryEntry?.usage); });
+
   pi.on("turn_end", (event, ctx) => {
     if (tripped) return;
     state.turns += 1;

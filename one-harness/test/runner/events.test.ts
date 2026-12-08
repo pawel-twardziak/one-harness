@@ -173,3 +173,33 @@ describe("computeMetrics: aborted assistant messages", () => {
     expect(m.totalTokens).toBe(30);
   });
 });
+
+describe("computeMetrics: compaction usage", () => {
+  const compactionEnd = (u: object | undefined, extra: object = {}) => ({
+    type: "compaction_end", reason: "threshold",
+    ...(u ? { result: { summary: "s", firstKeptEntryId: "a", tokensBefore: 9000, estimatedTokensAfter: 1000, usage: u, details: {} } } : {}),
+    aborted: false, willRetry: false, ...extra,
+  });
+  it("adds compaction_end.result.usage to the totals and counts the compaction, but not as a model call", () => {
+    const events = [
+      { type: "message_end", message: asst(usage(100, 10, 0.1)) },
+      { type: "compaction_start", reason: "threshold" },
+      compactionEnd(usage(5000, 300, 0.2, 40, 0)),
+      { type: "message_end", message: asst(usage(200, 20, 0.3)) },
+    ];
+    const m = computeMetrics(events, emptyDirs());
+    expect(m.compactions).toBe(1);
+    expect(m.modelCalls).toBe(2);
+    expect(m.inputTokens).toBe(5300);
+    expect(m.outputTokens).toBe(330);
+    expect(m.cacheReadTokens).toBe(40);
+    expect(m.totalTokens).toBe(110 + 5340 + 220);
+    expect(m.costUsd).toBeCloseTo(0.6, 10);
+    expect(m.maxContextTokens).toBe(200); // the summarisation request is not the agent's context
+  });
+  it("does not count an aborted or failed compaction (no result)", () => {
+    const m = computeMetrics([compactionEnd(undefined, { aborted: true }), compactionEnd(undefined, { errorMessage: "boom" })], emptyDirs());
+    expect(m.compactions).toBe(0);
+    expect(m.totalTokens).toBe(0);
+  });
+});

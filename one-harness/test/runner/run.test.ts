@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -231,6 +231,20 @@ describe("authType", () => {
 });
 
 describe("appendResultRow CSV", () => {
+  it("moves a results.csv with a different header (older column set) aside and starts a new file", async () => {
+    const dir = tmp();
+    const csv = join(dir, "results.csv");
+    writeFileSync(csv, "runId,variant\nold,row\n");
+    const r = await executeRun(spec(), { runsDir: dir, spawn: fakeSpawn({ lines: [] }) });
+    const rows = parseCsv(readFileSync(csv, "utf8"));
+    expect(rows[0]).toEqual([...CSV_COLUMNS]);
+    expect(rows).toHaveLength(2);
+    expect(rows[1][0]).toBe(r.runId);
+    const old = readdirSync(dir).filter((f) => /^results-before-.*\.csv$/.test(f));
+    expect(old).toHaveLength(1);
+    expect(readFileSync(join(dir, old[0]), "utf8")).toBe("runId,variant\nold,row\n");
+  });
+
   it("writes the header once and quotes values with commas, quotes and newlines", async () => {
     const dir = tmp();
     const csv = join(dir, "results.csv");

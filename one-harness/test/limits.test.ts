@@ -77,3 +77,21 @@ describe("limits extension", () => {
     expect(x.hit()).toEqual({ reason: "max_cost", value: 1 });
   });
 });
+
+describe("limits extension: compaction cost", () => {
+  const saved = process.env.ONE_HARNESS_RUN_CONFIG;
+  afterEach(() => { if (saved === undefined) delete process.env.ONE_HARNESS_RUN_CONFIG; else process.env.ONE_HARNESS_RUN_CONFIG = saved; });
+  it("counts the compaction summary's cost toward maxCostUsd", () => {
+    const x = load({ maxCostUsd: 1 });
+    x.turn(0.4, 1);
+    x.fire("session_compact", { type: "session_compact", compactionEntry: { type: "compaction", usage: { cost: { total: 0.5 } } }, reason: "threshold", willRetry: false, fromExtension: false });
+    x.turn(0.2, 1);
+    expect(x.hit()).toEqual({ reason: "max_cost", value: 1 });
+  });
+  it("counts a branch summary's cost (session_tree) toward maxCostUsd", () => {
+    const x = load({ maxCostUsd: 1 });
+    x.fire("session_tree", { type: "session_tree", newLeafId: "a", oldLeafId: "b", summaryEntry: { type: "branch_summary", usage: { cost: { total: 0.9 } } } });
+    x.turn(0.2, 1);
+    expect(x.hit()).toEqual({ reason: "max_cost", value: 1 });
+  });
+});
