@@ -17,5 +17,7 @@ describe("smoke-all scenario", () => {
       expect(r.metrics.totalTokens, r.variant.name).toBeGreaterThan(0);
       expect(r.endReason, r.variant.name).not.toBe("pi_error");
     }
-  });
+    // 11 runs, each bounded by the smoke task's limits; with thinking on (models.json: the local models reason) the
+    // matrix takes longer than the 10-minute default of the integration config.
+  }, 45 * 60 * 1000);
 });

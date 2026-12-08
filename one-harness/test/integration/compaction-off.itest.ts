@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -74,8 +74,12 @@ describe("compaction-off extension", () => {
     expect(events.some((e) => e.type === "compaction_end" && e.result)).toBe(false);
   });
 
-  // reserveTokens close to the 32768 window makes the threshold trigger fire after the first reply.
-  const threshold = { keepRecentTokens: 1, reserveTokens: 32500 };
+  // reserveTokens close to the model's context window (models/models.json) makes the threshold trigger fire after the
+  // first reply.
+  const window = (JSON.parse(readFileSync(join(root, "models/models.json"), "utf8")) as {
+    providers: Record<string, { models: { id: string; contextWindow: number }[] }>;
+  }).providers["ollama-local"].models.find((m) => m.id === "gemma4:12b")!.contextWindow;
+  const threshold = { keepRecentTokens: 1, reserveTokens: window - 268 };
 
   it("control: the threshold trigger starts a compaction without the extension", async () => {
     const { events } = await runCompact(false, false, threshold);
