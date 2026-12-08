@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { appendResultRow, CSV_COLUMNS } from "../../src/runner/results.js";
 import { authType, executeRun, loadTask, safeId, validateRuns, type RunSpec } from "../../src/runner/run.js";
 import { runMatrix } from "../../src/runner/matrix.js";
+import type { DockerOps } from "../../src/runner/docker.js";
 import { countProcs, uniqueSleep } from "../helpers/procs.js";
 
 const FIXTURE = join(import.meta.dirname, "../fixtures/events-bash-x3.jsonl");
@@ -21,7 +22,8 @@ function fakeSpawn(o: FakeOpts): typeof spawn {
   const script = `
     const fs = require("fs"), path = require("path");
     const o = ${JSON.stringify(rest)};
-    const cfg = JSON.parse(fs.readFileSync(process.env.ONE_HARNESS_RUN_CONFIG, "utf8"));
+    // In docker isolation the config path is a container path the fake cannot read.
+    const cfg = process.env.ONE_HARNESS_RUN_CONFIG && fs.existsSync(process.env.ONE_HARNESS_RUN_CONFIG) ? JSON.parse(fs.readFileSync(process.env.ONE_HARNESS_RUN_CONFIG, "utf8")) : {};
     if (o.pidFile) fs.writeFileSync(o.pidFile, String(process.pid));
     if (o.writeSum) fs.writeFileSync(path.join(process.cwd(), "sum.txt"), "100\\n");
     if (o.bgSleep) require("child_process").spawnSync("C:/Program Files/Git/usr/bin/bash.exe", ["-c", "sleep " + o.bgSleep + " > /dev/null 2>&1 &"], { stdio: "ignore" });
@@ -416,4 +418,100 @@ describe("appendResultRow CSV", () => {
     for (const row of rows) expect(row).toHaveLength(CSV_COLUMNS.length);
     expect(rows[2][rows[0].indexOf("variant")]).toBe('we,ird "name"\nx');
   });
+});
+
+describe("docker isolation (fake Docker)", () => {
+  type Call = string;
+  function fakeOps(over: Partial<Record<keyof DockerOps, () => unknown>> = {}): { ops: DockerOps; calls: Call[] } {
+    const calls: Call[] = [];
+    const step = <T>(name: keyof DockerOps, value: T) => () => { calls.push(name); return over[name] ? (over[name]!() as T) : value; };
+    const ops: DockerOps = {
+      imageId: step("imageId", "sha256:fake"),
+      start: async () => step("start", undefined)(),
+      copyIn: async () => step("copyIn", undefined)(),
+      killAll: async () => step("killAll", undefined)(),
+      check: async () => step("check", { passed: true, exitCode: 0, output: "ok" })(),
+      copyOut: async () => step("copyOut", undefined)(),
+      remove: async () => step("remove", undefined)(),
+    };
+    return { ops, calls };
+  }
+  const dspec = (over: Partial<RunSpec> = {}) => spec({ isolation: "docker", ...over });
+
+  it("completed run: container steps in order, Pi through docker exec, isolation and image recorded", async () => {
+    const runsDir = tmp();
+    const { ops, calls } = fakeOps();
+    let cmd = "", args: string[] = [];
+    const capture = ((c: string, a: string[], o: any) => { cmd = c; args = a; return fakeSpawn({ lines: fixtureLines })(c, a, o); }) as unknown as typeof spawn;
+    const r = await executeRun(dspec(), { runsDir, spawn: capture, docker: ops });
+    expect(calls).toEqual(["imageId", "start", "copyIn", "killAll", "check", "copyOut", "remove"]);
+    expect(cmd).toBe("wsl.exe");
+    expect(args).toEqual(expect.arrayContaining(["docker", "exec", `${r.runId}-p${process.pid}`, "node"]));
+    expect(r.endReason).toBe("completed");
+    expect(r.check).toEqual({ passed: true, exitCode: 0, output: "ok" });
+    expect(r.isolation).toBe("docker");
+    expect(r.image).toBe("sha256:fake");
+    const rows = parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"));
+    expect(rows[1][rows[0].indexOf("isolation")]).toBe("docker");
+    expect(rows[1][rows[0].indexOf("image")]).toBe("sha256:fake");
+    expect(rows[0].indexOf("isolation")).toBe(rows[0].indexOf("repoCommit") + 1);
+  }, 30_000);
+
+  it("abort during Pi: processes killed, no check, workspace copied back, container removed", async () => {
+    const runsDir = tmp();
+    const { ops, calls } = fakeOps();
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 1500);
+    const r = await executeRun(dspec(), { runsDir, signal: ac.signal, spawn: fakeSpawn({ lines: [], hang: true }), docker: ops });
+    expect(r.endReason).toBe("aborted");
+    expect(calls).toContain("killAll");
+    expect(calls).not.toContain("check");
+    expect(calls.slice(-2)).toEqual(["copyOut", "remove"]);
+  }, 30_000);
+
+  it("copyIn fails: harness_error with a record and a row, and the container is still removed", async () => {
+    const runsDir = tmp();
+    const { ops, calls } = fakeOps({ copyIn: () => { throw new Error("cp failed"); } });
+    const r = await executeRun(dspec(), { runsDir, spawn: fakeSpawn({ lines: [] }), docker: ops });
+    expect(r.endReason).toBe("harness_error");
+    expect(calls).toContain("remove");
+    expect(existsSync(join(runsDir, r.runId, "record.json"))).toBe(true);
+    expect(readFileSync(join(runsDir, "results.csv"), "utf8")).toContain(r.runId);
+  }, 30_000);
+
+  it("copyOut fails: the end reason stays and stderr.log says so", async () => {
+    const runsDir = tmp();
+    const { ops, calls } = fakeOps({ copyOut: () => { throw new Error("no /work"); } });
+    const r = await executeRun(dspec(), { runsDir, spawn: fakeSpawn({ lines: fixtureLines }), docker: ops });
+    expect(r.endReason).toBe("completed");
+    expect(calls).toContain("remove");
+    expect(readFileSync(join(runsDir, r.runId, "stderr.log"), "utf8")).toContain("copy of /work back to the host failed: no /work");
+  }, 30_000);
+
+  it("host run: isolation host, no image, Docker never used", async () => {
+    const { ops, calls } = fakeOps();
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: fixtureLines, writeSum: true }), docker: ops });
+    expect(r.isolation).toBe("host");
+    expect(r.image).toBe("");
+    expect(calls).toEqual([]);
+  }, 30_000);
+
+  it("validateRuns asks Docker for the image once when a run uses docker isolation", () => {
+    let n = 0;
+    const imageId = () => { n++; throw new Error("no image"); };
+    expect(() => validateRuns([dspec(), dspec({ task: "smoke" })], { listModels: () => undefined, docker: { imageId } })).toThrow("no image");
+    expect(n).toBe(1);
+    expect(() => validateRuns([spec()], { listModels: () => undefined, docker: { imageId } })).not.toThrow();
+  });
+
+  it("runMatrix: the isolation option wins over the scenario's field", async () => {
+    const runsDir = tmp();
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only]\nmodels: [ollama-local/gemma4:12b]\ntasks: [smoke]\nisolation: docker\n");
+    const { ops } = fakeOps();
+    const viaScenario = await runMatrix(scenario, { runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: [] }), docker: ops });
+    expect(viaScenario[0].isolation).toBe("docker");
+    const viaOption = await runMatrix(scenario, { runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: [] }), docker: ops, isolation: "host" });
+    expect(viaOption[0].isolation).toBe("host");
+  }, 30_000);
 });

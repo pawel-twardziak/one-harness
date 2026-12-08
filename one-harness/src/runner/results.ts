@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { RunRecord } from "./run.js";
 
 export const CSV_COLUMNS = [
-  "runId", "variant", "model", "task", "repeat", "context", "thinking", "thinkingUsed", "piVersion", "repoCommit", "authType",
+  "runId", "variant", "model", "task", "repeat", "context", "thinking", "thinkingUsed", "piVersion", "repoCommit", "isolation", "image", "authType",
   "endReason", "checkPassed", "checkExitCode", "durationMs", "modelCalls", "toolCalls", "toolCallsByName",
   "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "totalTokens", "costUsd",
   "subagentTokens", "subagentCostUsd", "maxContextTokens", "toolTimeMs", "shellCommands", "bashCalls", "contextEdits",
@@ -21,7 +21,7 @@ export function recordToRow(r: RunRecord): Record<(typeof CSV_COLUMNS)[number], 
   return {
     runId: r.runId, variant: r.variant.name, model: r.spec.model, task: r.spec.task, repeat: r.index,
     context: `${r.variant.context.mode}${r.variant.context.compaction === false ? "/no-compaction" : ""}`,
-    thinking: r.variant.settings.thinking ?? "", thinkingUsed: m.thinkingLevels.join("/"), piVersion: r.piVersion, repoCommit: r.repoCommit, authType: r.authType,
+    thinking: r.variant.settings.thinking ?? "", thinkingUsed: m.thinkingLevels.join("/"), piVersion: r.piVersion, repoCommit: r.repoCommit, isolation: r.isolation, image: r.image, authType: r.authType,
     endReason: r.endReason, checkPassed: r.check.passed === null ? "" : r.check.passed, checkExitCode: r.check.exitCode ?? "",
     durationMs: r.durationMs, modelCalls: m.modelCalls, toolCalls: m.toolCalls, toolCallsByName: JSON.stringify(m.toolCallsByName),
     inputTokens: m.inputTokens, outputTokens: m.outputTokens, cacheReadTokens: m.cacheReadTokens, cacheWriteTokens: m.cacheWriteTokens,

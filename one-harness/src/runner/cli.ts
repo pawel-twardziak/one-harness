@@ -13,8 +13,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
 const USAGE = `Usage: npm run oh -- <command>
   run --variant <v> --model <provider/id> --task <t> [--repeats N] [--context pi|self-managed] [--compaction true|false]
-      [--thinking <level>] [--max-turns N] [--max-cost USD] [--max-minutes N]
-  matrix <scenario file>
+      [--thinking <level>] [--max-turns N] [--max-cost USD] [--max-minutes N] [--isolation host|docker]
+  matrix <scenario file> [--isolation host|docker]
   list
   image build                 build the Docker image for runs in docker isolation (Docker in WSL)`;
 
@@ -48,8 +48,9 @@ async function main(argv: string[]): Promise<number> {
   }
   if (cmd === "matrix") {
     const file = rest[0];
-    if (!file) { console.error(USAGE); return 2; }
-    const records = await runMatrix(resolve(file), { signal: ac.signal });
+    const iso = rest[1] === "--isolation" ? rest[2] : undefined;
+    if (!file || (rest.length > 1 && !(rest.length === 3 && (iso === "host" || iso === "docker")))) { console.error(USAGE); return 2; }
+    const records = await runMatrix(resolve(file), { signal: ac.signal, isolation: iso as "host" | "docker" | undefined });
     for (const r of records) console.log(summary(r));
     return ac.signal.aborted ? 130 : 0;
   }

@@ -41,17 +41,18 @@ export function loadScenario(file: string): Scenario {
  * variants x models x tasks x repeats, in that nesting order. Every variant, task and model is validated before the
  * first run starts. Stops starting new runs once the signal is aborted.
  */
-export async function runMatrix(file: string, opts: Omit<ExecuteOpts, "index"> = {}): Promise<RunRecord[]> {
+export async function runMatrix(file: string, opts: Omit<ExecuteOpts, "index"> & { isolation?: "host" | "docker" } = {}): Promise<RunRecord[]> {
   const s = loadScenario(file);
+  const isolation = opts.isolation ?? s.isolation;
   const runs: { spec: RunSpec; index: number }[] = [];
   for (const variant of s.variants)
     for (const entry of s.models) {
       const { model, thinking } = parseModelEntry(entry);
       const overrides = thinking === undefined ? s.overrides : { ...s.overrides, thinking };
       for (const task of s.tasks)
-        for (let n = 1; n <= (s.repeats ?? 1); n++) runs.push({ spec: { variant, model, task, repeat: s.repeats ?? 1, overrides }, index: n });
+        for (let n = 1; n <= (s.repeats ?? 1); n++) runs.push({ spec: { variant, model, task, repeat: s.repeats ?? 1, overrides, ...(isolation ? { isolation } : {}) }, index: n });
     }
-  const skipped = validateRuns(runs.map((r) => r.spec), { tasksDir: opts.tasksDir, listModels: opts.listModels, skipUnavailable: s.skipUnavailable });
+  const skipped = validateRuns(runs.map((r) => r.spec), { tasksDir: opts.tasksDir, listModels: opts.listModels, skipUnavailable: s.skipUnavailable, docker: opts.docker });
   if (skipped.length > 0) console.error(`Skipping models not available in Pi: ${skipped.join(", ")}`);
   const out: RunRecord[] = [];
   for (const r of runs) {

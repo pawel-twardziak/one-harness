@@ -25,7 +25,7 @@ export function parseRunArgs(args: string[]): { spec: RunSpec; repeats: number }
     args,
     options: {
       variant: { type: "string" }, model: { type: "string" }, task: { type: "string" }, repeats: { type: "string" },
-      context: { type: "string" }, compaction: { type: "string" }, thinking: { type: "string" },
+      context: { type: "string" }, compaction: { type: "string" }, thinking: { type: "string" }, isolation: { type: "string" },
       "max-turns": { type: "string" }, "max-cost": { type: "string" }, "max-minutes": { type: "string" },
     },
   });
@@ -47,9 +47,15 @@ export function parseRunArgs(args: string[]): { spec: RunSpec; repeats: number }
     context.compaction = v.compaction === "true";
   }
 
+  if (v.isolation !== undefined && v.isolation !== "host" && v.isolation !== "docker") {
+    throw new Error(`--isolation must be host or docker, got "${v.isolation}"`);
+  }
+
   const overrides: NonNullable<RunSpec["overrides"]> = {};
   if (Object.keys(context).length) overrides.context = context;
   if (v.thinking) overrides.thinking = v.thinking;
   if (Object.keys(limits).length) overrides.limits = limits;
-  return { spec: { variant: v.variant, model: v.model, task: v.task, repeat: repeats, overrides }, repeats };
+  const spec: RunSpec = { variant: v.variant, model: v.model, task: v.task, repeat: repeats, overrides };
+  if (v.isolation) spec.isolation = v.isolation as "host" | "docker";
+  return { spec, repeats };
 }

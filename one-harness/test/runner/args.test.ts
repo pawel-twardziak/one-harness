@@ -38,3 +38,13 @@ describe("parseRunArgs (Finding 8)", () => {
     expect(() => parseRunArgs(["--variant", "x"])).toThrow("--variant, --model and --task are required");
   });
 });
+
+describe("parseRunArgs --isolation", () => {
+  it("sets the run's isolation", () => {
+    expect(parseRunArgs([...base, "--isolation", "docker"]).spec.isolation).toBe("docker");
+    expect(parseRunArgs(base).spec.isolation).toBeUndefined();
+  });
+  it("rejects other values", () => {
+    expect(() => parseRunArgs([...base, "--isolation", "vm"])).toThrow("--isolation must be host or docker");
+  });
+});

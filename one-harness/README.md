@@ -104,7 +104,8 @@ npm run oh -- matrix scenarios/smoke-all.yaml
 ```
 
 `run` options: `--variant`, `--model`, `--task` (required); `--repeats N`; `--context pi|self-managed`,
-`--compaction true|false`; `--thinking <level>`; `--max-turns N`, `--max-cost USD`, `--max-minutes N`. `--context` replaces
+`--compaction true|false`; `--thinking <level>`; `--max-turns N`, `--max-cost USD`, `--max-minutes N`; `--isolation
+host|docker` (default `host`; `matrix <file> --isolation ...` overrides the scenario's `isolation`). `--context` replaces
 the variant's context (compaction then defaults to on for `pi`, off for `self-managed`); `--compaction` alone changes only
 the variant's compaction. Numbers must be positive (`--max-turns` and `--repeats` integers); anything else is an error,
 not "no limit". The same rules hold for `overrides.context` in a scenario. Each run prints a one-line summary: run id, end reason, check result, model calls, tool calls, tokens, cost, authType, duration.
@@ -155,6 +156,23 @@ It wins over `overrides.thinking`, so one scenario can run each model at its own
    `python` do the same in Pi's `session_shutdown`. Not found: a process started with a cleared environment
    (`env -i`), and native Windows programs that were not started from Git Bash, e.g. a program that the `python`
    tool's code starts with `subprocess` (a Git Bash program started that way is found) once its parent has exited.
+
+In docker isolation (`--isolation docker`, or `isolation: docker` in a scenario) the steps are the same, in a container
+named after the process tag:
+
+1. After the copy to `runs/<runId>/workspace` the runner starts the container from `one-harness-runner` (see "Docker
+   isolation") and copies the workspace into it at `/work`.
+2. Pi runs there through `docker exec -i` in `/work`, as `node` from the image. The container gets only the run's own
+   variables and the run's provider key (`-e`). Its JSON events reach `events.jsonl` as in host isolation.
+3. When Pi exits, the runner kills every process in the container except its first one (`kill -9 -1`), so the `check`
+   sees the files the model left but none of its processes, as in host isolation. Ctrl+C and the `maxMinutes` backstop
+   do the same.
+4. The `check` runs in the container in `/work` (`bash -lc`, 5 minute timeout).
+5. `/work` is copied back over `runs/<runId>/workspace`, also after a Pi error or a limit; a failed copy is noted in
+   `stderr.log` and does not change the end reason.
+6. The container is removed, also after a harness error.
+
+Before a scenario with docker runs starts, the runner checks that the image exists.
 
 Other files in a run directory: `run-config.json` (what the extensions read), `system-prompt.md` (or
 `system-prompt-append.md`), `session/` (Pi's session files), `artifacts/` (for example `limit.json` and saved full outputs) and `ctx/` (`transcript.json` and `edits.jsonl` in
@@ -328,6 +346,7 @@ get an exact variant. This usage is not covered by tests.
 | `thinking` | thinking level the variant or an override asks for; empty means Pi's default |
 | `thinkingUsed` | thinking level Pi recorded on the model's responses (`off` for a model without reasoning); several levels are separated by `/` |
 | `piVersion`, `repoCommit` | Pi version and the git commit of this repo |
+| `isolation`, `image` | `host` or `docker`; in docker isolation the id (`sha256:...`) of the image the container ran from |
 | `authType` | `oauth`, `api_key` or `none` (local models); decides whether `costUsd` is real |
 | `endReason` | see "How a run goes" |
 | `checkPassed`, `checkExitCode` | result of the task's `check`; empty if there was none or the run was aborted |

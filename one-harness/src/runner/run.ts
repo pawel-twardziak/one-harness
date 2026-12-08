@@ -14,7 +14,8 @@ import { renderUserMessage } from "../variants/prompt.js";
 import { effectiveLimits, type ContextOverride, type Limits, type ResolvedVariant } from "../variants/schema.js";
 import { computeMetrics, lastRequestFailed, parseJsonl, type RunMetrics } from "./events.js";
 export { lastRequestFailed };
-import { buildPiInvocation, loadEnv, piProcessEnv, resolvePiEntry, workdirFor } from "./invocation.js";
+import { CONTAINER, dockerOps, runMounts, type DockerOps } from "./docker.js";
+import { buildPiInvocation, containerRunConfig, dockerExecInvocation, loadEnv, piProcessEnv, resolvePiEntry, workdirFor } from "./invocation.js";
 import { appendResultRow } from "./results.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -29,6 +30,8 @@ export interface RunSpec {
   task: string;
   repeat: number;
   overrides?: { context?: ContextOverride; thinking?: string; limits?: Limits };
+  /** Default host. docker: the run gets its own container (README "Docker isolation"). */
+  isolation?: "host" | "docker";
 }
 export type EndReason = "completed" | "max_turns" | "max_cost" | "max_minutes" | "pi_error" | "aborted" | "harness_error";
 export interface RunRecord {
@@ -39,6 +42,9 @@ export interface RunRecord {
   variant: ResolvedVariant;
   piVersion: string;
   repoCommit: string;
+  isolation: "host" | "docker";
+  /** The container image id (sha256:...) in docker isolation, "" in host isolation. */
+  image: string;
   authType: "oauth" | "api_key" | "none";
   /** Effective limits of the run: defaults < variant < task < scenario/CLI overrides. */
   limits: Limits;
@@ -57,6 +63,8 @@ export interface ExecuteOpts {
   backstopGraceMs?: number;
   /** Models available in Pi for the upfront check of runMatrix (default: listPiModels()). */
   listModels?: () => Set<string> | undefined;
+  /** Docker operations for docker isolation (default: dockerOps, Docker in WSL). */
+  docker?: DockerOps;
 }
 
 /** How long after maxMinutes the runner waits for the limits extension before it kills Pi itself. */
@@ -145,6 +153,8 @@ export interface ValidateOpts {
   listModels?: () => Set<string> | undefined;
   /** A well-formed model Pi does not list is returned instead of being a problem. */
   skipUnavailable?: boolean;
+  /** Asked for the image once when a run uses docker isolation (default: dockerOps). */
+  docker?: Pick<DockerOps, "imageId">;
 }
 
 /**
@@ -164,6 +174,7 @@ export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): string[
     attempt(() => validateVariant(applyOverrides(loadVariant(s.variant), s.overrides ?? {})));
   }
   for (const t of new Set(specs.map((s) => s.task))) attempt(() => loadTask(t, opts.tasksDir));
+  if (specs.some((s) => s.isolation === "docker")) attempt(() => (opts.docker ?? dockerOps).imageId());
   const wellFormed: string[] = [];
   for (const m of new Set(specs.map((s) => s.model))) attempt(() => { splitModel(m); wellFormed.push(m); });
   if (wellFormed.length > 0) {
@@ -235,19 +246,23 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   const eventsFile = join(runDir, "events.jsonl");
   const stderrFile = join(runDir, "stderr.log");
   const started = Date.now();
+  const isolation = spec.isolation ?? "host";
+  const ops = opts.docker ?? dockerOps;
+  let image = "";
+  let containerUp = false;
   // From here on the run directory exists: whatever throws still leaves a record and a CSV row (harness_error).
   try {
     return await runInDir();
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    await killTagged(tag);
+    if (containerUp) await ops.killAll(tag); else await killTagged(tag);
     try { appendFileSync(stderrFile, `[runner] harness error: ${e instanceof Error && e.stack ? e.stack : msg}\n`); } catch { /* best effort */ }
     let events: unknown[] = [];
     try { events = existsSync(eventsFile) ? parseJsonl(readFileSync(eventsFile)) : []; } catch { /* no events */ }
     let version = "unknown";
     try { version = piVersion(); } catch { /* keep unknown */ }
     const record: RunRecord = {
-      runId, index, spec, variant, piVersion: version, repoCommit: repoCommit(),
+      runId, index, spec, variant, piVersion: version, repoCommit: repoCommit(), isolation, image,
       authType: authType(model.provider), limits: cfg.limits, endReason: "harness_error",
       check: { passed: null, exitCode: null, output: `skipped: harness error: ${msg}` },
       durationMs: Date.now() - started,
@@ -256,6 +271,8 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
     appendResultRow(join(runsDir, "results.csv"), record);
     return record;
+  } finally {
+    if (containerUp) await ops.remove(tag);
   }
 
   async function runInDir(): Promise<RunRecord> {
@@ -263,6 +280,13 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     else mkdirSync(cfg.workspaceDir, { recursive: true });
     writeFileSync(eventsFile, "");
     writeFileSync(stderrFile, "");
+    const box = isolation === "docker";
+    if (box) {
+      image = ops.imageId();
+      containerUp = true; // a failed start may still leave a container to remove
+      await ops.start(tag, runMounts(runDir, ROOT, join(homedir(), ".pi", "agent")));
+      await ops.copyIn(tag, cfg.workspaceDir, CONTAINER.work);
+    }
 
     const signal = opts.signal;
     let exitCode: number | null = null;
@@ -270,7 +294,9 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
     let backstopHit = false;
     const grace = opts.backstopGraceMs ?? BACKSTOP_GRACE_MS;
     if (!signal?.aborted) {
-      const inv = buildPiInvocation(cfg, renderUserMessage(variant, task, workdirFor(cfg)), { procTag: tag });
+      const boxCfg = box ? containerRunConfig(cfg) : cfg;
+      const piInv = buildPiInvocation(boxCfg, renderUserMessage(variant, task, workdirFor(boxCfg)), box ? { procTag: tag, container: { hostRunDir: runDir } } : { procTag: tag });
+      const inv = box ? dockerExecInvocation(tag, piInv) : piInv;
       const child = (opts.spawn ?? nodeSpawn)(inv.command, inv.args, {
         cwd: inv.cwd, env: piProcessEnv(inv), stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
       });
@@ -278,27 +304,28 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
       child.stdin?.end();
       child.stdout!.on("data", (d: Buffer) => appendFileSync(eventsFile, d));
       child.stderr!.on("data", (d: Buffer) => appendFileSync(stderrFile, d));
-      const onAbort = () => { if (child.pid) void killTree(child.pid); };
-      signal?.addEventListener("abort", onAbort, { once: true });
+      // In a container, killing the docker client (wsl.exe) does not stop Pi: killAll does.
+      const stop = () => { if (box) void ops.killAll(tag); if (child.pid) void killTree(child.pid); };
+      signal?.addEventListener("abort", stop, { once: true });
       // Backstop: the limits extension aborts Pi at maxMinutes; if Pi is still running after a grace period
       // (a hung extension, a blocking tool, Pi ignoring the abort), the runner kills it and records max_minutes.
       const maxMs = cfg.limits.maxMinutes !== undefined ? cfg.limits.maxMinutes * 60_000 : undefined;
       const backstop = maxMs === undefined || maxMs + grace > MAX_TIMER_MS ? undefined : setTimeout(() => {
         backstopHit = true;
         appendFileSync(stderrFile, `[runner] Pi did not stop at maxMinutes ${cfg.limits.maxMinutes}; killed after a grace of ${grace} ms\n`);
-        if (child.pid) void killTree(child.pid);
+        stop();
       }, maxMs + grace);
       exitCode = await new Promise<number | null>((res) => {
         child.on("error", (e) => { spawnFailed = true; appendFileSync(stderrFile, `spawn error: ${e.message}\n`); res(null); });
         child.on("close", (c) => res(c));
       });
       clearTimeout(backstop);
-      signal?.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", stop);
     }
     const durationMs = Date.now() - started;
     // Pi is gone; whatever it or the model started and left running (background jobs, orphans) goes too, before the
     // check looks at the workspace.
-    await killTagged(tag);
+    if (box) await ops.killAll(tag); else await killTagged(tag);
 
     const events = parseJsonl(readFileSync(eventsFile));
     let endReason: EndReason;
@@ -311,11 +338,18 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
 
     const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
     // The check runs after a Pi error or a limit too (only an operator abort skips it).
-    const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir, tag);
-    await killTagged(tag); // the check's own leftovers
+    let check: RunRecord["check"];
+    if (endReason === "aborted") check = { passed: null, exitCode: null, output: "skipped: run aborted" };
+    else if (!box) check = await runCheck(task.check, cfg.workspaceDir, tag);
+    else check = task.check ? await ops.check(tag, task.check, CHECK_TIMEOUT_MS) : { passed: null, exitCode: null, output: "" };
+    if (box) {
+      try { await ops.copyOut(tag, CONTAINER.work, cfg.workspaceDir); } catch (e) {
+        appendFileSync(stderrFile, `[runner] copy of /work back to the host failed: ${e instanceof Error ? e.message : String(e)}\n`);
+      }
+    } else await killTagged(tag); // the check's own leftovers
 
     const record: RunRecord = {
-      runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(),
+      runId, index, spec, variant, piVersion: piVersion(), repoCommit: repoCommit(), isolation, image,
       authType: authType(model.provider), limits: cfg.limits, endReason, check, durationMs, metrics,
     };
     writeFileSync(join(runDir, "record.json"), JSON.stringify(record, null, 2));
