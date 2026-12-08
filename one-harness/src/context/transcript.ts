@@ -260,12 +260,17 @@ function httpStatus(error: string): number | undefined {
   return m ? Number(m[1]) : undefined;
 }
 
-/** The transcript_revert branch of run_turn: back to the last accepted list, with the API's error. */
-export function revertToLastGood(s: TranscriptState, error: string): { state: TranscriptState; note: string } {
+/**
+ * The transcript_revert branch of run_turn (`items = last_good["items"]`): back to the last accepted list, with
+ * the API's error. Pi's messages up to and including the failed request (`piLenThroughFailed` of them: the
+ * edit turn's call and result, the failed attempt) are skipped, so the next call sends last_good and then
+ * only what Pi adds after the failure (the note).
+ */
+export function revertToLastGood(s: TranscriptState, error: string, piLenThroughFailed: number): { state: TranscriptState; note: string } {
   const status = httpStatus(error);
   const reason = status !== undefined ? `HTTP ${status}` : "stream validation";
   return {
-    state: { ...s, base: s.lastGood.base, piLenAtBase: s.lastGood.piLenAtBase, editPending: false },
+    state: { ...s, base: s.lastGood.base, piLenAtBase: piLenThroughFailed, editPending: false },
     note: `[harness] the API rejected your edited transcript (${reason}); the last accepted transcript was restored. Error: ${error.slice(0, 1500)}`,
   };
 }

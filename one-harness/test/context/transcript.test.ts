@@ -115,16 +115,18 @@ describe("revertToLastGood", () => {
     const adopted = adoptIfEdited(s0, serializeTranscript([pi[0]]), pi).state;
     const sent = commitTurn(adopted, pi, null).state;
     const piErr = [...pi, errorMsg('400 {"type":"error","error":{"type":"invalid_request_error","message":"bad thinking"}}')];
-    const r = revertToLastGood(sent, (piErr[3] as { errorMessage: string }).errorMessage);
+    const r = revertToLastGood(sent, (piErr[3] as { errorMessage: string }).errorMessage, piErr.length);
     expect(r.state.base).toEqual(s0.lastGood.base);
-    expect(r.state.piLenAtBase).toBe(s0.lastGood.piLenAtBase);
+    // Freehand restores last_good only: Pi's messages up to and including the failed request are skipped.
+    expect(r.state.piLenAtBase).toBe(4);
     expect(r.state.editPending).toBe(false);
-    expect(projectContext(r.state, piErr)).toEqual([...pi, piErr[3]]);
+    expect(projectContext(r.state, piErr)).toEqual(s0.lastGood.base);
+    expect(projectContext(r.state, [...piErr, user("note")])).toEqual([...s0.lastGood.base, user("note")]);
     expect(r.note).toBe('[harness] the API rejected your edited transcript (HTTP 400); the last accepted transcript was restored. Error: 400 {"type":"error","error":{"type":"invalid_request_error","message":"bad thinking"}}');
   });
 
   it("an error without an HTTP status is reported as stream validation, cut at 1500 characters", () => {
-    const r = revertToLastGood(committed([user("t")]), "x".repeat(2000));
+    const r = revertToLastGood(committed([user("t")]), "x".repeat(2000), 1);
     expect(r.note).toBe(`[harness] the API rejected your edited transcript (stream validation); the last accepted transcript was restored. Error: ${"x".repeat(1500)}`);
   });
 });

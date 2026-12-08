@@ -125,6 +125,19 @@ async function runCheck(cmd: string | undefined, cwd: string): Promise<RunRecord
   return { passed: code === 0, exitCode: code, output };
 }
 
+/**
+ * Pi in --mode json exits 0 even when its last request failed. A run whose final assistant message has
+ * stopReason "error" ended on that failure; an error followed by more model calls (e.g. the self-managed
+ * revert continuing the run) does not count.
+ */
+export function lastRequestFailed(events: unknown[]): boolean {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i] as { type?: string; message?: { role?: string; stopReason?: string } } | null;
+    if (e?.type === "message_end" && e.message?.role === "assistant") return e.message.stopReason === "error";
+  }
+  return false;
+}
+
 function readLimitReason(artifactsDir: string): EndReason | undefined {
   try {
     const hit = JSON.parse(readFileSync(join(artifactsDir, "limit.json"), "utf8")) as { reason?: string };
@@ -187,11 +200,15 @@ export async function executeRun(spec: RunSpec, opts: ExecuteOpts = {}): Promise
   }
   const durationMs = Date.now() - started;
 
+  const events = parseJsonl(readFileSync(eventsFile));
   let endReason: EndReason;
   if (signal?.aborted) endReason = "aborted";
-  else endReason = readLimitReason(cfg.artifactsDir) ?? (spawnFailed || exitCode !== 0 ? "pi_error" : "completed");
+  else {
+    endReason = readLimitReason(cfg.artifactsDir)
+      ?? (spawnFailed || exitCode !== 0 || lastRequestFailed(events) ? "pi_error" : "completed");
+  }
 
-  const metrics = computeMetrics(parseJsonl(readFileSync(eventsFile)), { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
+  const metrics = computeMetrics(events, { artifactsDir: cfg.artifactsDir, ctxDir: cfg.ctxDir });
   // The check runs after a Pi error or a limit too (only an operator abort skips it).
   const check = endReason === "aborted" ? { passed: null, exitCode: null, output: "skipped: run aborted" } : await runCheck(task.check, cfg.workspaceDir);
 

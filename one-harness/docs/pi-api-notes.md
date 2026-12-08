@@ -97,7 +97,8 @@ ImageContent { type: "image"; data: string /* base64, no data: prefix */; mimeTy
   from the projected context (`_omitRecoveryAttempt`), so the next `context` call sees the list as before the attempt.
   A non-retryable error (e.g. HTTP 400) is a hard exit: Pi does not call the model again, `agent_end` and then
   `agent_before_settle` fire with `outcome: "error"`. In `--mode json` Pi still exits with code 0 (only text mode sets
-  exit 1), so a run record says `completed` even when the last request failed; check the last assistant `stopReason`.
+  exit 1), so the runner (`lastRequestFailed` in `run.ts`) classifies a run whose final assistant message has
+  `stopReason: "error"` as `pi_error`; an error followed by more model calls (the self-managed revert) does not count.
 - **Continuing after a rejected edit.** `agent_before_settle` may return
   `{ entries: [...event.entries, { type: "custom_message", customType, content, display }], continue: true }`.
   `continue: true` alone is refused there when the last LLM message is the (error) assistant message

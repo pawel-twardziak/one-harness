@@ -70,6 +70,37 @@ describe("self-managed extension body", () => {
     expect(sm.state.editPending).toBe(true);
   });
 
+  it("a write to transcript.json through the /c/... path from Git Bash (sed -i) is adopted", async () => {
+    const sm = createSelfManaged(join(dir, "ctx"));
+    const shellPath = toShellPath(join(dir, "ctx", "transcript.json"));
+    const p = [user("task"), call("a"), res("a", "BIG OUTPUT")];
+    sm.onContext([p[0]]);
+    sm.onContext(p);
+    const sed = await bash(`sed -i 's/BIG OUTPUT/[removed]/' "${shellPath}"`);
+    expect(sed.code, sed.out).toBe(0);
+    const p2 = [...p, call("b"), res("b", "ok")];
+    const sent = sm.onContext(p2);
+    expect(textOf(sent[2])).toBe("[removed]");
+    expect(sent.some((m) => m.role === "user" && textOf(m).startsWith("[harness] loaded your edited transcript.json (4 -> 4 items"))).toBe(true);
+  });
+
+  it("a failed write of transcript.json is recorded in notes.jsonl and the projection is still returned", () => {
+    let fail = true;
+    const sm = createSelfManaged(join(dir, "ctx"), Date.now, (f, b) => {
+      if (fail) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+      writeFileSync(f, b);
+    });
+    const p = [user("task"), call("a"), res("a", "x")];
+    expect(sm.onContext([p[0]])).toEqual([p[0]]);
+    const log = readFileSync(join(dir, "ctx", "notes.jsonl"), "utf8");
+    expect(log).toContain("EPERM");
+    fail = false;
+    const sent = sm.onContext(p);
+    expect(sent.slice(0, 3)).toEqual(p);
+    expect(sent.some((m) => m.role === "user" && textOf(m).startsWith("[harness] loaded"))).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, "ctx", "transcript.json"), "utf8")).messages).toEqual(sent);
+  });
+
   it("a retried request (Pi drops the failed attempt, so nothing is new) gets no second meter line", () => {
     const sm = createSelfManaged(join(dir, "ctx"));
     const p = [user("task"), call("a"), res("a", "x")];
@@ -92,18 +123,25 @@ describe("self-managed extension body", () => {
 
     // Pi's run ends with the rejected request: agent_before_settle reverts and gets the note.
     const err = '400 {"type":"error","error":{"type":"invalid_request_error","message":"messages.1: bad"}}';
-    const note = sm.onFailedRun(err);
+    // Pi's list at the boundary ends with the failed request (index 5): the revert skips Pi's messages through it.
+    const note = sm.onFailedRun(err, p2.length + 1);
     expect(note).toBe(`[harness] the API rejected your edited transcript (HTTP 400); the last accepted transcript was restored. Error: ${err}`);
     expect(sm.state.editPending).toBe(false);
-    expect(sm.onFailedRun(err)).toBeUndefined(); // nothing pending: no second continuation
+    expect(sm.onFailedRun(err, p2.length + 1)).toBeUndefined(); // nothing pending: no second continuation
 
-    // The continuation call: last accepted list + everything Pi has since (the error is skipped by Pi's converter).
+    // The continuation call (Freehand: items = last_good, then the note): the edit turn's call and result and the
+    // failed request are left out, and no meter line is added.
     const failed: Msg = { role: "assistant", content: [], stopReason: "error", errorMessage: err, usage: { input: 0, output: 0 }, timestamp: 5 };
     const noteMsg: Msg = { role: "custom", customType: "one-harness-context-note", content: note, display: true, timestamp: 6 };
     const p3 = [...p2, failed, noteMsg];
     const sent3 = sm.onContext(p3);
-    expect(sent3.slice(0, sent1.length)).toEqual(sent1);
-    expect(sent3.slice(sent1.length, sent1.length + 4)).toEqual([p2[3], p2[4], failed, noteMsg]);
+    expect(sent3).toEqual([...sent1, noteMsg]);
+    expect(JSON.parse(readFileSync(file, "utf8")).messages).toEqual(sent3);
+    // The turn after that gets its meter line again.
+    const p4 = [...p3, call("c"), res("c", "ok")];
+    const sent4 = sm.onContext(p4);
+    expect(sent4.slice(0, sent3.length + 2)).toEqual([...sent3, p4[7], p4[8]]);
+    expect(textOf(sent4.at(-1)!)).toMatch(/^\[harness\] turn 4 \|/);
     expect(edits()).toHaveLength(1);
 
     // Hook path: Pi calls the model again with the failed request as its last message.
@@ -114,8 +152,9 @@ describe("self-managed extension body", () => {
     writeFileSync(file2, JSON.stringify({ messages: [p1[0]] }));
     sm2.onContext(p2);
     const sent = sm2.onContext([...p2, failed]);
+    expect(sent).toHaveLength(good.length + 1);
     expect(sent.slice(0, good.length)).toEqual(good);
-    expect(sent.map((m) => (m.role === "user" ? textOf(m) : "")).some((t) => t.startsWith("[harness] the API rejected your edited transcript (HTTP 400)"))).toBe(true);
+    expect(textOf(sent.at(-1)!)).toBe(note);
     expect(existsSync(join(dir, "ctx2", "edits.jsonl"))).toBe(true);
 
     function edits(): unknown[] {

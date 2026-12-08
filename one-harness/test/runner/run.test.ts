@@ -87,6 +87,19 @@ describe("executeRun", () => {
     expect(parseCsv(readFileSync(join(runsDir, "results.csv"), "utf8"))).toHaveLength(2);
   });
 
+  it("Pi exits 0 but its last request failed (stopReason error): pi_error", async () => {
+    const err = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "400 bad request", usage: { input: 0, output: 0 } } });
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: [...fixtureLines, err], writeSum: true }) });
+    expect(r.endReason).toBe("pi_error");
+    expect(r.check.passed).toBe(true);
+  });
+
+  it("a failed request followed by more calls (self-managed revert) that end normally is completed", async () => {
+    const err = JSON.stringify({ type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "400 bad request", usage: { input: 0, output: 0 } } });
+    const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: [err, ...fixtureLines], writeSum: true }) });
+    expect(r.endReason).toBe("completed");
+  });
+
   it("limit.json with max_turns gives endReason max_turns and the check still runs", async () => {
     const r = await executeRun(spec(), { runsDir: tmp(), spawn: fakeSpawn({ lines: fixtureLines.slice(0, 60), limit: { reason: "max_turns", value: 1 } }) });
     expect(r.endReason).toBe("max_turns");
