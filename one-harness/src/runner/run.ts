@@ -140,13 +140,20 @@ export function listPiModels(): Set<string> | undefined {
   return out.size > 0 ? out : undefined;
 }
 
-export interface ValidateOpts { tasksDir?: string; listModels?: () => Set<string> | undefined }
+export interface ValidateOpts {
+  tasksDir?: string;
+  listModels?: () => Set<string> | undefined;
+  /** A well-formed model Pi does not list is returned instead of being a problem. */
+  skipUnavailable?: boolean;
+}
 
 /**
  * Checks every variant (with its overrides), task and model of the given runs before any of them starts, so a typo
- * cannot end a long matrix part-way. Throws one error that lists every problem.
+ * cannot end a long matrix part-way. Throws one error that lists every problem. Returns the models skipped as not
+ * available in Pi (only with skipUnavailable).
  */
-export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): void {
+export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): string[] {
+  const skipped: string[] = [];
   const problems = new Set<string>();
   const attempt = (f: () => void) => { try { f(); } catch (e) { problems.add(e instanceof Error ? e.message : String(e)); } };
   const seen = new Set<string>();
@@ -162,12 +169,14 @@ export function validateRuns(specs: RunSpec[], opts: ValidateOpts = {}): void {
   if (wellFormed.length > 0) {
     const available = (opts.listModels ?? listPiModels)();
     for (const m of wellFormed) {
-      if (available && !available.has(m)) {
+      if (available && !available.has(m) && opts.skipUnavailable) skipped.push(m);
+      else if (available && !available.has(m)) {
         problems.add(`Model "${m}" is not available in Pi (unknown id, or no credentials for the provider); see \`npx pi --list-models\``);
       }
     }
   }
   if (problems.size > 0) throw new Error(`Invalid run settings, nothing was started:\n  ${[...problems].join("\n  ")}`);
+  return skipped;
 }
 
 /** Runs the task's check command in the run workspace (5 minute limit), with the run's process tag. */

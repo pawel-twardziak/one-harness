@@ -130,7 +130,13 @@ overrides:                      # optional, applied to every run
   context: { mode: self-managed, compaction: false }
   thinking: high
   limits: { maxTurns: 40, maxCostUsd: 1, maxMinutes: 10 }
+skipUnavailable: false          # optional; true skips the models Pi does not list (named on stderr) and runs the rest
 ```
+
+A model entry may end in a thinking level in Pi's syntax, `provider/id:<level>` with `<level>` one of `off`, `minimal`,
+`low`, `medium`, `high`, `xhigh`, `max`, for example `anthropic/claude-opus-5-5:max` or `ollama-local/gemma4:12b:off`.
+It wins over `overrides.thinking`, so one scenario can run each model at its own levels. A colon that is part of the id
+(`gemma4:12b`) is kept.
 
 ### How a run goes
 

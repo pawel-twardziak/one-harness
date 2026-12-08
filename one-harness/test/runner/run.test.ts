@@ -215,6 +215,30 @@ describe("runMatrix", () => {
       "pi-default|ollama-local/gemma4:26b|1", "pi-default|ollama-local/gemma4:26b|2",
     ]);
   }, 60000);
+
+  it("a model's thinking suffix wins over the scenario's thinking override", async () => {
+    const runsDir = tmp();
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only]\nmodels: [ollama-local/gemma4:12b:high]\ntasks: [smoke]\noverrides: {thinking: low}\n");
+    const records = await runMatrix(scenario, { runsDir, listModels: () => undefined, spawn: fakeSpawn({ lines: [] }) });
+    expect(records[0].spec.model).toBe("ollama-local/gemma4:12b");
+    expect(records[0].spec.overrides?.thinking).toBe("high");
+    expect(records[0].variant.settings.thinking).toBe("high");
+  }, 30000);
+
+  it("skipUnavailable: models Pi does not list are skipped and named on stderr", async () => {
+    const runsDir = tmp();
+    const scenario = join(runsDir, "s.yaml");
+    writeFileSync(scenario, "variants: [bash-only]\nmodels: [ollama-local/gemma4:12b, y/b]\ntasks: [smoke]\nskipUnavailable: true\n");
+    const errors: string[] = [];
+    const orig = console.error;
+    console.error = (...a: unknown[]) => { errors.push(a.join(" ")); };
+    try {
+      const records = await runMatrix(scenario, { runsDir, listModels: () => new Set(["ollama-local/gemma4:12b"]), spawn: fakeSpawn({ lines: [] }) });
+      expect(records.map((r) => r.spec.model)).toEqual(["ollama-local/gemma4:12b"]);
+    } finally { console.error = orig; }
+    expect(errors).toContain("Skipping models not available in Pi: y/b");
+  }, 30000);
 });
 
 describe("process cleanup at run end (Finding 2)", () => {
@@ -296,6 +320,12 @@ describe("upfront validation (Finding 6)", () => {
   it("validateRuns accepts a valid set; an unknown model list (Pi could not list) checks only the form", () => {
     expect(() => validateRuns([spec()], { listModels: models })).not.toThrow();
     expect(() => validateRuns([spec({ model: "anthropic/claude-x" })], { listModels: () => undefined })).not.toThrow();
+  });
+
+  it("skipUnavailable returns the unlisted models instead of throwing; without it they are a problem", () => {
+    const two = [spec(), spec({ model: "y/b" })];
+    expect(validateRuns(two, { listModels: models, skipUnavailable: true })).toEqual(["y/b"]);
+    expect(() => validateRuns(two, { listModels: models })).toThrow('Model "y/b" is not available');
   });
 });
 

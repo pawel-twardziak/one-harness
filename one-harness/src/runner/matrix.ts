@@ -4,10 +4,23 @@ import { executeRun, validateRuns, type ExecuteOpts, type RunRecord, type RunSpe
 
 export interface Scenario {
   variants: string[];
+  /** "provider/id", optionally with Pi's ":<thinking level>" suffix, which wins over overrides.thinking. */
   models: string[];
   tasks: string[];
   repeats?: number;
   overrides?: RunSpec["overrides"];
+  isolation?: "host" | "docker";
+  /** Skip (and name on stderr) the models Pi does not list, instead of refusing to start. */
+  skipUnavailable?: boolean;
+}
+
+export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** Splits the ":<level>" suffix off a scenario model entry; a colon in the model id (gemma4:12b) is kept. */
+export function parseModelEntry(entry: string): { model: string; thinking?: string } {
+  const i = entry.lastIndexOf(":");
+  const level = i < 0 ? "" : entry.slice(i + 1);
+  return (THINKING_LEVELS as readonly string[]).includes(level) ? { model: entry.slice(0, i), thinking: level } : { model: entry };
 }
 
 export function loadScenario(file: string): Scenario {
@@ -17,6 +30,9 @@ export function loadScenario(file: string): Scenario {
   }
   if (raw.repeats !== undefined && !(Number.isInteger(raw.repeats) && raw.repeats >= 1)) {
     throw new Error(`Scenario ${file}: "repeats" must be a positive integer`);
+  }
+  if (raw.isolation !== undefined && raw.isolation !== "host" && raw.isolation !== "docker") {
+    throw new Error(`Scenario ${file}: "isolation" must be host or docker`);
   }
   return raw as Scenario;
 }
@@ -29,12 +45,17 @@ export async function runMatrix(file: string, opts: Omit<ExecuteOpts, "index"> =
   const s = loadScenario(file);
   const runs: { spec: RunSpec; index: number }[] = [];
   for (const variant of s.variants)
-    for (const model of s.models)
+    for (const entry of s.models) {
+      const { model, thinking } = parseModelEntry(entry);
+      const overrides = thinking === undefined ? s.overrides : { ...s.overrides, thinking };
       for (const task of s.tasks)
-        for (let n = 1; n <= (s.repeats ?? 1); n++) runs.push({ spec: { variant, model, task, repeat: s.repeats ?? 1, overrides: s.overrides }, index: n });
-  validateRuns(runs.map((r) => r.spec), { tasksDir: opts.tasksDir, listModels: opts.listModels });
+        for (let n = 1; n <= (s.repeats ?? 1); n++) runs.push({ spec: { variant, model, task, repeat: s.repeats ?? 1, overrides }, index: n });
+    }
+  const skipped = validateRuns(runs.map((r) => r.spec), { tasksDir: opts.tasksDir, listModels: opts.listModels, skipUnavailable: s.skipUnavailable });
+  if (skipped.length > 0) console.error(`Skipping models not available in Pi: ${skipped.join(", ")}`);
   const out: RunRecord[] = [];
   for (const r of runs) {
+    if (skipped.includes(r.spec.model)) continue;
     if (opts.signal?.aborted) return out;
     out.push(await executeRun(r.spec, { ...opts, index: r.index }));
   }
